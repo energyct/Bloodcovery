@@ -1,0 +1,24 @@
+/// Real OS drive detection bridge for Bloodcovery GUI (Win32 hardware query on Windows, pure-Blood /sys/block on Linux).
+namespace bloodcovery.gui
+
+/// Narrow C ABI implemented in `gui/win/drives_win.c` on Windows and stubbed on non-Windows.
+pub extern service WinDriveSys {
+    @target(os = "linux", os = "macos", os = "windows")
+    fn enumerate(mut out: [u8]) -> i64 = "bloodcovery_win_enumerate_drives"
+}
+
+/// Enumerates real attached physical disks and mounted local volumes on the host OS.
+pub fn detect_system_drives() -> Vec<bloodcovery.core.source.DriveInfo> needs { std.sys.Fs, WinDriveSys } {
+    if std.os.target() is .Windows {
+        let cap: u64 = 16384u64
+        let raw = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = raw.slice_mut(0u64, cap)
+        let got = WinDriveSys.enumerate(mut dst)
+        if got >= 0i64 {
+            let n = std.num.min(got.to_u64(), cap)
+            let txt = std.text.from_utf8_lossy(raw.view_range(0u64, n))
+            return bloodcovery.core.source.parse_drive_lines(txt)
+        }
+    }
+    bloodcovery.core.source.enumerate_drives()
+}

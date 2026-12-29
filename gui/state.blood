@@ -3,7 +3,7 @@ namespace bloodcovery.gui
 
 /// Canonical GUI version matching `gui/package.blood`.
 pub fn app_version() -> str {
-    "0.2.1"
+    "0.2.2"
 }
 
 /// Top-level navigation tabs in the left sidebar.
@@ -86,6 +86,7 @@ pub enum Msg {
     ImageDestChanged(ui.FieldChange),
     SearchChanged(ui.FieldChange),
     PickDriveChip(str),
+    RefreshDrives,
     BrowseSourceFile,
     BrowseOutputDir,
     BrowseImageDest,
@@ -126,7 +127,7 @@ pub struct AppState {
     pub output_field: ui.TextField = ui.TextField {},
     pub image_dest_field: ui.TextField = ui.TextField {},
     pub search_field: ui.TextField = ui.TextField {},
-    pub detected_drives: Vec<str> = [],
+    pub detected_drives: Vec<bloodcovery.core.source.DriveInfo> = [],
     pub volumes: Vec<bloodcovery.core.fs.Volume> = [],
     pub selected_partition: i64 = -1,
     pub source_size_bytes: u64 = 0,
@@ -158,21 +159,9 @@ pub struct AppState {
     pub banner_text: str = "",
 }
 
-/// Initializes default state with platform-appropriate raw-drive quick chips.
+/// Initializes default state with an empty drive list (populated dynamically by `detect_system_drives`).
 pub fn initial_state() -> AppState {
-    let drives: Vec<str> = if std.os.target() is .Windows {
-        [
-            r"\\.\PhysicalDrive0",
-            r"\\.\PhysicalDrive1",
-            r"\\.\PhysicalDrive2",
-            r"\\.\D:",
-            r"\\.\E:",
-            r"\\.\F:",
-        ]
-    } else {
-        ["/dev/sda", "/dev/sdb"]
-    }
-    AppState { detected_drives: drives }
+    AppState {}
 }
 
 /// Converts category checkbox flags into the list of carving engines to execute.

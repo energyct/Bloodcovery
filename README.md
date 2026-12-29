@@ -194,7 +194,7 @@ Bloodcovery/
 │   ├── bloodcovery.png          # Source icon (1024×1024 RGBA)
 │   └── bloodcovery.ico          # Multi-resolution Windows icon (7 PNG frames)
 ├── core/                        # bloodcovery.core (pure Blood, zero FFI)
-│   ├── source/                  # Read-only RawDisk service, BadMap, JobControl/progress
+│   ├── source/                  # Read-only RawDisk service, real drive enumerator, BadMap, JobControl
 │   ├── imager/                  # Two-pass ddrescue-style disk cloner
 │   ├── carve/                   # 11 structural file carvers
 │   ├── scanner/                 # Bad-sector-resilient scanner, SHA-256, dedup
@@ -205,6 +205,9 @@ Bloodcovery/
 │   └── main_tests.blood
 ├── gui/                         # bloodcovery.gui (native Windows 11 Light Fluent GUI)
 │   ├── assets/bloodcovery.ico   # Embedded PE group-1 icon
+│   ├── drives.blood             # WinDriveSys bridge to real attached disks & volumes
+│   ├── drives_stub.c            # Non-Windows stub (Linux uses core pure-Blood /sys/block)
+│   ├── win/drives_win.c         # Read-only Win32 hardware & volume enumerator
 │   ├── icon_data.blood          # Deflate-compressed 48×48 RGBA in-app brand icon
 │   ├── i18n.blood               # Lang enum, locale parser, dynamic message helpers
 │   ├── i18n_data.blood          # Static UI copy tables for 8 languages
@@ -243,7 +246,7 @@ See [`SECURITY.md`](SECURITY.md) for data-handling guidance and vulnerability re
 
 ## Building & Running Tests
 
-Run checks, linting, and the full 54-test suite across `core`, `cli`, and `gui`:
+Run checks, linting, and the full 58-test suite across `core`, `cli`, and `gui`:
 
 ```bash
 export PATH="$HOME/.blood/bin:$PATH"

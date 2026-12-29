@@ -221,3 +221,72 @@ test "JobControl tracks progress and preserves cancel flag" {
     JobControl.release(move worker)
     JobControl.release(move c)
 }
+
+test "parse_drive_lines parses valid rows, deduplicates, sanitizes, and skips malformed or overflow entries" {
+    let raw = ""
+    raw.push("\\\\.\\PhysicalDrive0\tphysical\t500107862016\t1\tSamsung SSD 980\n")
+    raw.push("\\\\.\\physicaldrive0\tphysical\t123\t0\tDuplicate\n")
+    raw.push("\\\\.\\E:\tremovable\t31457280000\t0\tE: USB\x07Flash (FAT32)\n")
+    raw.push("\\\\.\\F:\tfixed\t999999999999999999999999999\t0\tF: Overflow\n")
+    raw.push("badline\tonlytwo\n")
+    raw.push("\\\\.\\G:\tunknown\t4096\t0\n")
+    let ds = parse_drive_lines(raw)
+    assert ds.len() == 4
+    assert ds[0].path == r"\\.\PhysicalDrive0"
+    assert ds[0].kind == "physical"
+    assert ds[0].size_bytes == 500107862016
+    assert ds[0].needs_admin
+    assert ds[0].label == "Samsung SSD 980"
+    assert ds[1].path == r"\\.\E:"
+    assert ds[1].kind == "removable"
+    assert !ds[1].needs_admin
+    assert ds[1].label == "E: USB Flash (FAT32)"
+    assert ds[2].path == r"\\.\F:"
+    assert ds[2].kind == "fixed"
+    assert ds[2].size_bytes == 0
+    assert ds[3].path == r"\\.\G:"
+    assert ds[3].kind == "physical"
+    assert ds[3].size_bytes == 4096
+}
+
+test "enumerate_linux_sysblock discovers real drives, skips virtual devices, and sorts deterministically" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sys/block/sda/device")?
+        std.sys.Fs.write("/sys/block/sda/size", b"2097152\n")?
+        std.sys.Fs.write("/sys/block/sda/removable", b"0\n")?
+        std.sys.Fs.write("/sys/block/sda/device/vendor", b"ATA\n")?
+        std.sys.Fs.write("/sys/block/sda/device/model", b"Crucial MX500\n")?
+
+        std.sys.Fs.make_dir_all("/sys/block/nvme0n1/device")?
+        std.sys.Fs.write("/sys/block/nvme0n1/size", b"1048576\n")?
+        std.sys.Fs.write("/sys/block/nvme0n1/removable", b"0\n")?
+        std.sys.Fs.write("/sys/block/nvme0n1/device/vendor", b"Samsung\n")?
+        std.sys.Fs.write("/sys/block/nvme0n1/device/model", b"Samsung SSD 980\n")?
+
+        std.sys.Fs.make_dir_all("/sys/block/sdb/device")?
+        std.sys.Fs.write("/sys/block/sdb/size", b"65536\n")?
+        std.sys.Fs.write("/sys/block/sdb/removable", b"1\n")?
+        std.sys.Fs.write("/sys/block/sdb/device/model", b"USB Flash\n")?
+
+        // Virtual and zero-size devices must be skipped.
+        std.sys.Fs.make_dir_all("/sys/block/loop0")?
+        std.sys.Fs.write("/sys/block/loop0/size", b"2048\n")?
+        std.sys.Fs.make_dir_all("/sys/block/zram0")?
+        std.sys.Fs.write("/sys/block/zram0/size", b"4096\n")?
+        std.sys.Fs.make_dir_all("/sys/block/sdc")?
+        std.sys.Fs.write("/sys/block/sdc/size", b"0\n")?
+
+        let ds = enumerate_linux_sysblock("/sys/block", "/dev")
+        assert ds.len() == 3
+        assert ds[0].path == "/dev/nvme0n1"
+        assert ds[0].label == "Samsung SSD 980"
+        assert ds[0].size_bytes == 536870912
+        assert ds[0].kind == "physical"
+        assert ds[1].path == "/dev/sda"
+        assert ds[1].label == "ATA Crucial MX500"
+        assert ds[1].size_bytes == 1073741824
+        assert ds[2].path == "/dev/sdb"
+        assert ds[2].kind == "removable"
+        assert ds[2].label == "USB Flash"
+    }
+}

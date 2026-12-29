@@ -149,23 +149,55 @@ priv fn draw_source_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
             let br_st = secondary_btn_style(mut v, busy)
             v.button_box("btn_browse_src", t.btn_browse_img, .Hug, .Hug, br_st, .BrowseSourceFile)
         }
-        let split_at = std.num.min(3, s.detected_drives.len())
-        v.row("drives_row_a", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.text("dlbl", t.quick_access, hint_st)
-            for i in 0..split_at {
-                let d = s.detected_drives[i]
-                let active = s.source_field.value.trim() == d
-                let cs = chip_style(mut v, active)
-                v.button_box("drv_$i", d, .Hug, .Hug, cs, .PickDriveChip(d.clone()))
-            }
+        v.row("drives_head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("dlbl", t.drives_title, hint_st)
+            v.space()
+            let rf_st = secondary_btn_style(mut v, busy)
+            v.button_box("btn_refresh_drv", t.btn_refresh, .Hug, .Hug, rf_st, .RefreshDrives)
         }
-        if s.detected_drives.len() > 3 {
-            v.row("drives_row_b", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                for i in 3..s.detected_drives.len() {
+        if s.detected_drives.is_empty() {
+            v.text("drv_empty", t.drives_empty, hint_st)
+        } else {
+            let max_shown = std.num.min(s.detected_drives.len(), 12)
+            v.col("drv_list", ui.Box { gap: 6.0 }) { mut v =>
+                for i in 0..max_shown {
                     let d = s.detected_drives[i]
-                    let active = s.source_field.value.trim() == d
-                    let cs = chip_style(mut v, active)
-                    v.button_box("drv_$i", d, .Hug, .Hug, cs, .PickDriveChip(d.clone()))
+                    let active = s.source_field.value.trim() == d.path
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if active { c_accent_tint() } else { c_subtle() }),
+                        hover_bg: .Some(c_accent_tint()),
+                        border: .Some(if active { c_accent() } else { c_border() }),
+                        border_w: 1.0,
+                        radius: 6.0,
+                        pad: ui.Insets.xy(10.0, 6.0),
+                    })
+                    let p_st = v.style(ui.Style {
+                        color: .Some(if active { c_accent_pressed() } else { c_ink() }),
+                        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+                    })
+                    let l_st = v.style(ui.Style {
+                        color: .Some(c_muted()),
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+                    })
+                    let kind_txt = if d.kind == "removable" {
+                        t.badge_usb
+                    } else if d.kind == "fixed" {
+                        t.badge_vol
+                    } else {
+                        t.badge_disk
+                    }
+                    let kind_tone = if d.kind == "removable" { "accent" } else { "neutral" }
+                    let sz_txt = if d.size_bytes > 0 { format_bytes(d.size_bytes) } else { "-" }
+                    v.row("drv_$i", ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+                        v.on_click(.PickDriveChip(d.path.clone()))
+                        v.text_box("p", d.path, .Fixed(156.0), .Hug, p_st)
+                        v.text_box("m", d.label, .Fill, .Hug, l_st)
+                        draw_pill(mut v, "k", kind_txt, kind_tone)
+                        v.text_box("s", sz_txt, .Fixed(78.0), .Hug, l_st)
+                        if d.needs_admin {
+                            draw_pill(mut v, "adm", t.badge_admin, "warn")
+                        }
+                    }
                 }
             }
         }

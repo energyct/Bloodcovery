@@ -60,12 +60,27 @@ priv fn populated_state_in(lang: Lang, tab: NavTab) -> AppState {
     s.show_lang_setup = false
     s.tab = tab
     s.detected_drives = [
-        r"\\.\PhysicalDrive0",
-        r"\\.\PhysicalDrive1",
-        r"\\.\PhysicalDrive2",
-        r"\\.\D:",
-        r"\\.\E:",
-        r"\\.\F:",
+        bloodcovery.core.source.DriveInfo {
+            path: r"\\.\PhysicalDrive0",
+            label: "Samsung SSD 980",
+            kind: "physical",
+            size_bytes: 500107862016,
+            needs_admin: true,
+        },
+        bloodcovery.core.source.DriveInfo {
+            path: r"\\.\PhysicalDrive1",
+            label: "USB Flash Drive",
+            kind: "removable",
+            size_bytes: 31457280000,
+            needs_admin: true,
+        },
+        bloodcovery.core.source.DriveInfo {
+            path: r"\\.\E:",
+            label: "E: Backup (NTFS)",
+            kind: "fixed",
+            size_bytes: 214748364800,
+            needs_admin: false,
+        },
     ]
     s.source_field.set(r"\\.\E:")
     s.output_field.set(r"F:\recovery")
@@ -439,4 +454,12 @@ test "all 8 languages pass layout and WCAG contrast with warn/danger banners, dr
         assert ld == 0
         assert cd == 0
     }
+}
+
+test "initial_state starts with no fake drives and empty drives state passes lint" {
+    let s = initial_state()
+    assert s.detected_drives.is_empty()
+    let (l, c) = check_tab_lints(s, 940.0, 620.0)
+    assert l == 0
+    assert c == 0
 }

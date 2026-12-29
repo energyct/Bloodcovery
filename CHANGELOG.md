@@ -4,6 +4,16 @@ All notable changes to **Bloodcovery** (data recovery, damaged-disk imaging, and
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-29
+
+### Added
+- **Real OS drive and volume detection** replacing hardcoded Quick Access chips:
+  - **Windows GUI (`gui/win/drives_win.c`, `gui/drives.blood`)**: strictly read-only Win32 enumeration querying `\\.\PhysicalDrive0..31` (`IOCTL_STORAGE_QUERY_PROPERTY`, `IOCTL_DISK_GET_LENGTH_INFO`, `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`) and mounted/RAW logical volumes (`GetLogicalDrives`, `GetVolumeInformationW`, `GetDiskFreeSpaceExW`), showing real vendor/model names, USB/Disk/Vol badges, exact capacities, and `Admin` badges when elevation is needed (even without Administrator).
+  - **Linux & pure-Blood fallback (`core/source/drives.blood`, zero FFI)**: reads `/sys/block` (filtering out virtual `loop`/`ram`/`zram`/`fd`/`nbd`/`sr` and zero-size devices), combines `vendor`/`model`, checks read-only openability, and provides `parse_drive_lines` plus a pure-Blood Windows `std.sys.Fs` fallback.
+  - **CLI `drives` subcommand (`cli/main.blood`)**: lists real attached disks and volumes with kind, size, access level, and sanitized model/label.
+  - **GUI Detected Drives list & Refresh button**: replaces static chip rows with clickable live drive rows and a localized **Refresh** button across all 8 languages (`en`, `es`, `fr`, `de`, `it`, `pt`, `ru`, `tr`).
+- Expanded test suite to **58 tests** covering `parse_drive_lines`, `enumerate_linux_sysblock`, `bloodcovery drives`, empty `initial_state()` drives, and 8-language layout/WCAG contrast lints on live drive rows.
+
 ## [0.2.1] - 2026-12-29
 
 ### Security

@@ -1,0 +1,273 @@
+/// Real OS block-device and logical-volume enumeration (pure Blood, zero FFI).
+namespace bloodcovery.core.source
+
+/// One detected physical disk or mounted local volume.
+@derive(Eq, Show, std.Json)
+pub struct DriveInfo {
+    /// Device path to open read-only (e.g. `\\.\PhysicalDrive0`, `\\.\D:`, `/dev/sda`, `/dev/nvme0n1`).
+    pub path: str,
+    /// Human-readable hardware model or volume label (e.g. `"Samsung SSD 980"`, `"D: Backup (NTFS)"`).
+    pub label: str,
+    /// Category: `"physical"`, `"removable"`, or `"fixed"`.
+    pub kind: str,
+    /// Total byte capacity (`0` if unavailable without elevated privileges).
+    pub size_bytes: u64,
+    /// True when opening the raw device currently requires Administrator or root privileges.
+    pub needs_admin: bool,
+}
+
+priv fn lower_ascii_slash(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b == 0x5Cu8 {
+            out.push_byte(0x2Fu8)
+        } else if b >= 0x41u8 && b <= 0x5Au8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn parse_u64_ascii(s: str) -> u64 {
+    let trimmed = s.trim()
+    let bs: [u8] = trimmed
+    if bs.is_empty() {
+        return 0
+    }
+    let acc: u64 = 0
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b < 0x30u8 || b > 0x39u8 {
+            return 0
+        }
+        let digit = (b - 0x30u8).to_u64()
+        let .Some(m) = checked_mul(acc, 10) else { return 0 }
+        let .Some(n) = checked_add(m, digit) else { return 0 }
+        acc = n
+    }
+    acc
+}
+
+priv fn sanitize_drive_text(raw: str) -> str {
+    let bs: [u8] = raw.trim()
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let prev_space = false
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b <= 0x20u8 || b == 0x7Fu8 {
+            if !prev_space && out.len() > 0 {
+                out.push_byte(0x20u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim()
+}
+
+priv fn normalize_drive_kind(raw: str) -> str {
+    let k = raw.trim()
+    if k == "physical" || k == "removable" || k == "fixed" {
+        k
+    } else {
+        "physical"
+    }
+}
+
+/// Parses structured tab-separated drive records (`path\tkind\tsize_bytes\tneeds_admin[\tlabel]`).
+pub fn parse_drive_lines(raw: str) -> Vec<DriveInfo> {
+    let out: Vec<DriveInfo> = []
+    let seen: Set<str> = Set.new()
+    for line in raw.split("\n") {
+        if out.len() >= 64 {
+            break
+        }
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let cols: Vec<str> = []
+        for col in trimmed.split("\t") {
+            cols.push(col.clone())
+        }
+        if cols.len() < 4 {
+            continue
+        }
+        let path = sanitize_drive_text(cols[0])
+        if path.is_empty() {
+            continue
+        }
+        let key = lower_ascii_slash(path)
+        if seen.contains(key) {
+            continue
+        }
+        seen.insert(key)
+        let kind = normalize_drive_kind(cols[1])
+        let size_bytes = parse_u64_ascii(cols[2])
+        let needs_admin = cols[3].trim() == "1"
+        let label = if cols.len() >= 5 { sanitize_drive_text(cols[4]) } else { "" }
+        out.push(DriveInfo { path, label, kind, size_bytes, needs_admin })
+    }
+    out
+}
+
+priv fn is_virtual_linux_block(name: str) -> bool {
+    name.starts_with("loop")
+        || name.starts_with("ram")
+        || name.starts_with("zram")
+        || name.starts_with("fd")
+        || name.starts_with("nbd")
+        || name.starts_with("sr")
+}
+
+priv fn read_sysfs_trimmed(path: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => sanitize_drive_text(std.text.from_utf8_lossy(bytes)),
+        .Err(_) => "",
+    }
+}
+
+priv fn combine_vendor_model(vendor: str, model: str) -> str {
+    if vendor.is_empty() {
+        return model.clone()
+    }
+    if model.is_empty() {
+        return vendor.clone()
+    }
+    let v_low = lower_ascii_slash(vendor)
+    let m_low = lower_ascii_slash(model)
+    if m_low.starts_with(v_low) {
+        return model.clone()
+    }
+    "$vendor $model"
+}
+
+priv fn sort_drives_by_path(mut drives: Vec<DriveInfo>) {
+    let n = drives.len()
+    let i: u64 = 1
+    while i < n {
+        let j = i
+        while j > 0 && drives[j - 1].path > drives[j].path {
+            let tmp = drives[j - 1].clone()
+            drives[j - 1] = drives[j].clone()
+            drives[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+priv fn close_quiet(move fd: std.os.Fd) needs { std.sys.Fs } {
+    match try std.sys.Fs.close(move fd) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+/// Enumerates real Linux block devices from `sys_block_root` (typically `"/sys/block"`).
+pub fn enumerate_linux_sysblock(sys_block_root: str, dev_root: str) -> Vec<DriveInfo> needs { std.sys.Fs } {
+    let out: Vec<DriveInfo> = []
+    let entries = match try std.sys.Fs.list(sys_block_root) {
+        .Ok(es) => es,
+        .Err(_) => return out,
+    }
+    for entry in entries {
+        if out.len() >= 64 {
+            break
+        }
+        let name = entry.name.trim()
+        if name.is_empty() || is_virtual_linux_block(name) {
+            continue
+        }
+        let blk_dir = std.path.join(sys_block_root, name)
+        let sectors = parse_u64_ascii(read_sysfs_trimmed(std.path.join(blk_dir, "size")))
+        if sectors == 0 {
+            continue
+        }
+        let size_bytes = checked_mul(sectors, 512) ?? 0
+        if size_bytes == 0 {
+            continue
+        }
+        let rem = read_sysfs_trimmed(std.path.join(blk_dir, "removable"))
+        let kind = if rem == "1" { "removable" } else { "physical" }
+        let dev_dir = std.path.join(blk_dir, "device")
+        let vendor = read_sysfs_trimmed(std.path.join(dev_dir, "vendor"))
+        let model = read_sysfs_trimmed(std.path.join(dev_dir, "model"))
+        let label = combine_vendor_model(vendor, model)
+        let dev_path = std.path.join(dev_root, name)
+        let needs_admin = match try std.sys.Fs.open(dev_path, .Read) {
+            .Ok(fd) => {
+                close_quiet(move fd)
+                false
+            },
+            .Err(std.sys.IoError { kind: .Denied, .. }) => true,
+            .Err(std.sys.IoError { kind: .NotPermitted, .. }) => true,
+            .Err(_) => false,
+        }
+        out.push(DriveInfo { path: dev_path, label, kind, size_bytes, needs_admin })
+    }
+    sort_drives_by_path(mut out)
+    out
+}
+
+/// Pure-Blood Windows fallback enumerator probing real physical drives and mounted drive letters via `std.sys.Fs`.
+pub fn enumerate_windows_fs() -> Vec<DriveInfo> needs { std.sys.Fs } {
+    let out: Vec<DriveInfo> = []
+    for i in 0..16 {
+        let path = "\\\\.\\PhysicalDrive$i"
+        match try std.sys.Fs.open(path, .Read) {
+            .Ok(fd) => {
+                let sz = detect_size(fd, .None) ?? 0
+                close_quiet(move fd)
+                out.push(DriveInfo { path, label: "", kind: "physical", size_bytes: sz, needs_admin: false })
+            },
+            .Err(std.sys.IoError { kind: .Denied, .. }) => {
+                out.push(DriveInfo { path, label: "", kind: "physical", size_bytes: 0, needs_admin: true })
+            },
+            .Err(std.sys.IoError { kind: .NotPermitted, .. }) => {
+                out.push(DriveInfo { path, label: "", kind: "physical", size_bytes: 0, needs_admin: true })
+            },
+            .Err(_) => (),
+        }
+    }
+    let letters: [str; 24] = [
+        "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N",
+        "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    ]
+    for letter in letters {
+        let root = "${letter}:\\"
+        let present = match try std.sys.Fs.exists(root) {
+            .Ok(b) => b,
+            .Err(_) => false,
+        }
+        if present {
+            let raw_path = "\\\\.\\${letter}:"
+            let needs_admin = match try std.sys.Fs.open(raw_path, .Read) {
+                .Ok(fd) => {
+                    close_quiet(move fd)
+                    false
+                },
+                .Err(std.sys.IoError { kind: .Denied, .. }) => true,
+                .Err(std.sys.IoError { kind: .NotPermitted, .. }) => true,
+                .Err(_) => true,
+            }
+            out.push(DriveInfo { path: raw_path, label: "${letter}:", kind: "fixed", size_bytes: 0, needs_admin })
+        }
+    }
+    out
+}
+
+/// Enumerates real attached disks and volumes on the current OS using pure Blood.
+pub fn enumerate_drives() -> Vec<DriveInfo> needs { std.sys.Fs } {
+    match std.os.target() {
+        .Linux => enumerate_linux_sysblock("/sys/block", "/dev"),
+        .Windows => enumerate_windows_fs(),
+        _ => [],
+    }
+}

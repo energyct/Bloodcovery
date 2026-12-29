@@ -2,7 +2,7 @@
 namespace bloodcovery
 
 priv fn version() -> str {
-    "0.2.1"
+    "0.2.2"
 }
 
 priv fn usage_text() -> str {
@@ -10,6 +10,7 @@ priv fn usage_text() -> str {
     s.push("USAGE:\n")
     s.push("  bloodcovery <COMMAND> [OPTIONS]\n\n")
     s.push("COMMANDS:\n")
+    s.push("  drives    List real attached disks and volumes (read-only)\n")
     s.push("  inspect   List GPT/MBR partitions and detected filesystems (read-only)\n")
     s.push("  image     Clone a damaged disk/image in two passes with bad-sector map\n")
     s.push("  carve     Recover files by signature (JPEG, PNG, PDF, ZIP/DOCX, MP4, RIFF, GIF, BMP, SQLite, GZIP, MP3)\n")
@@ -158,6 +159,49 @@ priv fn validate_format(fmt: str) -> bool needs { std.sys.Stdio } {
 
 priv fn is_valid_fs(kind: str) -> bool {
     kind == "auto" || kind == "ntfs" || kind == "fat32" || kind == "ext4"
+}
+
+priv fn format_size_short(n: u64) -> str {
+    if n == 0 {
+        return "-"
+    }
+    if n < 1024 {
+        return "$n B"
+    }
+    let kib = n / 1024
+    if kib < 1024 {
+        let dec = ((n % 1024) * 10) / 1024
+        return "$kib.$dec KiB"
+    }
+    let mib = kib / 1024
+    if mib < 1024 {
+        let dec = ((kib % 1024) * 10) / 1024
+        return "$mib.$dec MiB"
+    }
+    let gib = mib / 1024
+    if gib < 1024 {
+        let dec = ((mib % 1024) * 10) / 1024
+        return "$gib.$dec GiB"
+    }
+    let tib = gib / 1024
+    let dec = ((gib % 1024) * 10) / 1024
+    "$tib.$dec TiB"
+}
+
+priv fn run_drives(_args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let drives = bloodcovery.core.source.enumerate_drives()
+    if drives.is_empty() {
+        std.sys.Stdio.write_out("No local drives detected.\n")?
+        return 0
+    }
+    let out = ""
+    for d in drives {
+        let access = if d.needs_admin { "admin" } else { "read-only" }
+        let safe_lbl = sanitize_terminal_text(d.label)
+        out.push("${d.path}\t${d.kind}\t${format_size_short(d.size_bytes)}\t$access\t$safe_lbl\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
 }
 
 priv fn run_inspect(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -456,6 +500,7 @@ pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     try {
         match cmd {
+            "drives" => run_drives(rest)?,
             "inspect" => run_inspect(rest)?,
             "image" => run_image(rest)?,
             "carve" => run_carve(rest)?,

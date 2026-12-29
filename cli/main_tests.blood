@@ -20,7 +20,7 @@ test "cli help and version succeed" {
     }
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         assert dispatch(["--version"]) == 0
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("0.2.1")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("0.2.2")
     }
 }
 
@@ -61,5 +61,11 @@ test "cli validates format, fs, partition range, and map safety upfront" {
         assert dispatch(["undelete", "src.img", "-o", "out_p", "--partition", "9"]) == 2
         assert dispatch(["recover", "src.img", "-o", "out_r", "--format", "invalid"]) == 2
         assert dispatch(["image", "src.img", "dst.img", "--map", "src.img"]) == 2
+    }
+}
+
+test "cli drives command succeeds and handles empty sysfs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert dispatch(["drives"]) == 0
     }
 }

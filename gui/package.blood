@@ -1,6 +1,6 @@
 Package {
     name: "bloodcovery.gui"
-    version: "0.2.1"
+    version: "0.2.2"
     entry: "bloodcovery.gui.main"
     caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
     deps: [
@@ -12,7 +12,19 @@ Package {
         Dep { name: "motion", source: .Blood }
     ]
     ffi: Ffi {
+        symbols: ["bloodcovery_win_*"]
+        linux: Link {
+            c_sources: ["drives_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        macos: Link {
+            c_sources: ["drives_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
         windows: Link {
+            c_sources: ["win/drives_win.c"]
+            c_flags: ["-std=c11", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra"]
+            libs: ["kernel32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
