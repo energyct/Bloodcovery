@@ -168,6 +168,9 @@ jobs:
           }
           & $iscc /? | Select-Object -First 2
           & $iscc installer\Bloodcovery.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
           if (-not (Test-Path "dist\Bloodcovery-Setup-x64.exe")) {
             throw "Installer was not generated"
           }

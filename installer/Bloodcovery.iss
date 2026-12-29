@@ -74,7 +74,7 @@ begin
       if ForceDirectories(CfgDir) then
       begin
         Payload := '{"language":"' + LangCode + '"}';
-        if not SaveStringToUTF8File(CfgFile, Payload, False) then
+        if not SaveStringToFile(CfgFile, Payload, False) then
           Log('WARNING: Failed to write ' + CfgFile);
       end
       else
