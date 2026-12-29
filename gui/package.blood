@@ -1,0 +1,26 @@
+Package {
+    name: "bloodcovery.gui"
+    version: "0.1.0"
+    entry: "bloodcovery.gui.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "bloodcovery.core", caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        windows: Link {
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+    windows: Windows {
+        icon: "assets/bloodcovery.ico"
+        product: "Bloodcovery"
+        description: "Recupero dati, disk imaging e file carving in Blood"
+        company: "Bloodcovery Project"
+        copyright: "MIT"
+    }
+}

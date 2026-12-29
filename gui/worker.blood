@@ -1,0 +1,201 @@
+/// Background job execution functions for inspection, recovery, and two-pass disk imaging.
+namespace bloodcovery.gui
+
+/// Immutable request snapshot copied into a background worker thread.
+pub struct JobRequest {
+    pub gen: u64,
+    pub kind: JobKind,
+    pub source: str,
+    pub output_dir: str,
+    pub image_dest: str,
+    pub partition: i64,
+    pub mode: RecoveryMode,
+    pub formats: FormatGroupFlags,
+    pub dedup: bool,
+    pub dry_run: bool,
+    pub export_dfxml: bool,
+    pub retries: u64,
+    pub sector_size: u64,
+    pub block_size: u64,
+}
+
+/// Runs partition/filesystem inspection synchronously against `req.source`.
+pub fn execute_inspect(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
+    bloodcovery.core.source.report_progress(ctrl, "Apertura sorgente in sola lettura...", 0, 0, 0, 0)
+    let res: Result<(u64, Vec<bloodcovery.core.fs.Volume>, Vec<bloodcovery.core.source.BadRange>), std.sys.IoError> = try {
+        let fd = std.sys.Fs.open(req.source, .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let total = bloodcovery.core.source.detect_size(fd, .None)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let vols = provide { bloodcovery.core.source.RawDisk.File(fref, total) } {
+            bloodcovery.core.fs.inspect_volumes(bloodcovery.core.source.ReadConfig { sector: req.sector_size, retries: req.retries }, mut bad)
+        }
+        (total, vols, move bad.ranges)
+    }
+    match res {
+        .Ok((size, volumes, bad)) => WorkerDone.Inspected { gen: req.gen, size, volumes, bad, err: "" },
+        .Err(std.sys.IoError { path, kind }) => WorkerDone.Inspected {
+            gen: req.gen,
+            size: 0,
+            volumes: [],
+            bad: [],
+            err: "$kind su '$path'",
+        },
+    }
+}
+
+priv fn run_one_undelete(v: bloodcovery.core.fs.Volume, target: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap, ctrl: Option<view bloodcovery.core.source.JobControl>) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    if v.fs_kind == "ntfs" {
+        bloodcovery.core.fs.ntfs.recover_with_progress(v.offset, target, opts, mut bad, ctrl)?
+    } else if v.fs_kind == "fat32" {
+        bloodcovery.core.fs.fat32.recover_with_progress(v.offset, target, opts, mut bad, ctrl)?
+    } else if v.fs_kind == "ext4" {
+        bloodcovery.core.fs.ext4.recover_with_progress(v.offset, target, opts, mut bad, ctrl)?
+    } else {
+        []
+    }
+}
+
+priv fn run_undelete_pass(req: JobRequest, out_dir: str, ctrl: Option<view bloodcovery.core.source.JobControl>) -> (Vec<bloodcovery.core.fs.RecoveredEntry>, Vec<bloodcovery.core.source.BadRange>, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(req.source, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let total = bloodcovery.core.source.detect_size(fd, .None)?
+    let fref: view std.os.Fd = fd
+    let bad = bloodcovery.core.source.BadMap.new()
+    let opts = bloodcovery.core.fs.UndeleteOptions {
+        sector: req.sector_size,
+        retries: req.retries,
+        dry_run: req.dry_run,
+    }
+    let collected: Vec<bloodcovery.core.fs.RecoveredEntry> = []
+    provide { bloodcovery.core.source.RawDisk.File(fref, total) } {
+        let vols = bloodcovery.core.fs.inspect_volumes(bloodcovery.core.source.ReadConfig { sector: req.sector_size, retries: req.retries }, mut bad)
+        let multi = vols.len() > 1
+        for v in vols {
+            if bloodcovery.core.source.is_job_cancelled(ctrl) {
+                break
+            }
+            if req.partition >= 0 && v.index != req.partition.to_u64() {
+                continue
+            }
+            let found = if multi {
+                let target = std.path.join(out_dir, "part_${v.index}_${v.fs_kind}")
+                run_one_undelete(v, target, opts, mut bad, ctrl)?
+            } else {
+                run_one_undelete(v, out_dir, opts, mut bad, ctrl)?
+            }
+            for e in move found {
+                collected.push(move e)
+            }
+        }
+    }
+    (collected, move bad.ranges, total)
+}
+
+/// Runs recovery (undelete, carving, or both) and writes JSON/DFXML reports.
+pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
+    let res: Result<(Vec<bloodcovery.core.report.ReportEntry>, Vec<bloodcovery.core.source.BadRange>, u64), std.sys.IoError> = try {
+        let entries: Vec<bloodcovery.core.report.ReportEntry> = []
+        let bad_all: Vec<bloodcovery.core.source.BadRange> = []
+        let bytes_scanned: u64 = 0
+        let want_undelete = !(req.mode is .CarveOnly)
+        let want_carve = !(req.mode is .UndeleteOnly)
+        if want_undelete {
+            let undel_dir = if want_carve { std.path.join(req.output_dir, "undeleted") } else { req.output_dir.clone() }
+            let (found, bad_u, total) = run_undelete_pass(req, undel_dir, ctrl)?
+            bytes_scanned = total
+            for e in found {
+                entries.push(bloodcovery.core.report.from_undeleted(e))
+            }
+            for b in bad_u {
+                bad_all.push(b)
+            }
+        }
+        if want_carve && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+            let carve_dir = if want_undelete { std.path.join(req.output_dir, "carved") } else { req.output_dir.clone() }
+            let kinds = selected_kinds(req.formats)
+            if !kinds.is_empty() {
+                let c_opts = bloodcovery.core.scanner.Options {
+                    sector: req.sector_size,
+                    retries: req.retries,
+                    dry_run: req.dry_run,
+                    dedup: req.dedup,
+                }
+                let cres = bloodcovery.core.scanner.run_with_progress(req.source, carve_dir, c_opts, kinds, ctrl)?
+                if cres.bytes_scanned > bytes_scanned {
+                    bytes_scanned = cres.bytes_scanned
+                }
+                for f in cres.files {
+                    entries.push(bloodcovery.core.report.from_carved(f))
+                }
+                for b in cres.bad_sectors {
+                    bad_all.push(b)
+                }
+            }
+        }
+        let rep = bloodcovery.core.report.Report {
+            tool: "bloodcovery",
+            version: "0.1.0",
+            source: req.source.clone(),
+            bytes_scanned,
+            bad_sectors: bad_all.clone(),
+            entries: entries.clone(),
+        }
+        let fmt = if req.export_dfxml { "both" } else { "json" }
+        bloodcovery.core.report.write_reports(req.output_dir, rep, fmt)?
+        (entries, bad_all, bytes_scanned)
+    }
+    let cancelled = bloodcovery.core.source.is_job_cancelled(ctrl)
+    match res {
+        .Ok((entries, bad, bytes_scanned)) => WorkerDone.Recovered {
+            gen: req.gen,
+            entries,
+            bad,
+            bytes_scanned,
+            out_dir: req.output_dir.clone(),
+            cancelled,
+            err: "",
+        },
+        .Err(std.sys.IoError { path, kind }) => WorkerDone.Recovered {
+            gen: req.gen,
+            entries: [],
+            bad: [],
+            bytes_scanned: 0,
+            out_dir: req.output_dir.clone(),
+            cancelled,
+            err: "$kind su '$path'",
+        },
+    }
+}
+
+/// Runs two-pass damaged-disk cloning into `req.image_dest` plus companion `.map.json`.
+pub fn execute_image(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
+    let map_path = "${req.image_dest}.map.json"
+    let opts = bloodcovery.core.imager.ImageOptions {
+        block_size: req.block_size,
+        sector: req.sector_size,
+        retries: req.retries,
+    }
+    let res = try bloodcovery.core.imager.clone_disk_with_progress(req.source, req.image_dest, .Some(map_path), opts, ctrl)
+    let cancelled = bloodcovery.core.source.is_job_cancelled(ctrl)
+    match res {
+        .Ok(rep) => WorkerDone.Imaged { gen: req.gen, report: .Some(rep), cancelled, err: "" },
+        .Err(std.sys.IoError { path, kind }) => WorkerDone.Imaged {
+            gen: req.gen,
+            report: .None,
+            cancelled,
+            err: "$kind su '$path'",
+        },
+    }
+}
+
+/// Dispatches any `JobRequest` synchronously (used inside worker threads and deterministic tests).
+pub fn execute_job(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
+    match req.kind {
+        .Inspecting => execute_inspect(req, ctrl),
+        .Recovering => execute_recover(req, ctrl),
+        .Imaging => execute_image(req, ctrl),
+        .None => WorkerDone.Inspected { gen: req.gen, size: 0, volumes: [], bad: [], err: "" },
+    }
+}

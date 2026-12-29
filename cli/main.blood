@@ -1,0 +1,424 @@
+/// bloodcovery: fault-tolerant data recovery (imaging, carving, and deleted-file recovery).
+namespace bloodcovery
+
+priv fn version() -> str {
+    "0.1.0"
+}
+
+priv fn usage_text() -> str {
+    let s = "bloodcovery ${version()} - file carving and deleted-file recovery\n\n"
+    s.push("USAGE:\n")
+    s.push("  bloodcovery <COMMAND> [OPTIONS]\n\n")
+    s.push("COMMANDS:\n")
+    s.push("  inspect   List GPT/MBR partitions and detected filesystems (read-only)\n")
+    s.push("  image     Clone a damaged disk/image in two passes with bad-sector map\n")
+    s.push("  carve     Recover files by signature (JPEG, PNG, PDF, ZIP/DOCX, MP4, RIFF, GIF, BMP, SQLite, GZIP, MP3)\n")
+    s.push("  undelete  Recover deleted files from NTFS, FAT32, or ext4 partitions\n")
+    s.push("  recover   Run both undelete and carve, writing unified JSON/DFXML reports\n\n")
+    s.push("Run 'bloodcovery <COMMAND> --help' for command options.\n")
+    s.push("SAFETY: Always write recovered data to a DIFFERENT disk than the source.\n")
+    s
+}
+
+/// `bloodcovery inspect IMAGE [--size N]`
+@derive(cli.Command)
+pub struct InspectArgs {
+    @cli.Command(long: "size", help: "Explicit device/image size in bytes (0 = auto-detect)", default: "0")
+    size: u64,
+    @cli.Command(positional: true, help: "Disk image or raw device path (read-only)")
+    source: Vec<str>,
+}
+
+/// `bloodcovery image SOURCE DEST [--map FILE] [--block-size N] [--sector N] [--retries N] [--size N]`
+@derive(cli.Command)
+pub struct ImageArgs {
+    @cli.Command(long: "map", help: "Write bad-sector JSON map to FILE", default: "")
+    map_path: str,
+    @cli.Command(long: "block-size", help: "Pass 1 sequential read block size", default: "65536")
+    block_size: u64,
+    @cli.Command(long: "sector", help: "Minimum sector size for pass 2 subdivision", default: "512")
+    sector: u64,
+    @cli.Command(long: "retries", help: "Retries per unreadable sector", default: "2")
+    retries: u64,
+    @cli.Command(long: "size", help: "Explicit source size in bytes (0 = auto-detect)", default: "0")
+    size: u64,
+    @cli.Command(positional: true, help: "SOURCE DEST paths")
+    paths: Vec<str>,
+}
+
+/// `bloodcovery carve IMAGE [-o DIR] [--types all] ...`
+@derive(cli.Command)
+pub struct CarveArgs {
+    @cli.Command(short: "o", long: "output", help: "Output directory", default: "recovered")
+    output: str,
+    @cli.Command(long: "types", help: "Comma-separated types (all, jpg, png, pdf, zip, docx, mp4, wav, gif, bmp, sqlite, gz, mp3)", default: "all")
+    types: str,
+    @cli.Command(long: "sector", help: "Scan alignment in bytes", default: "512")
+    sector: u64,
+    @cli.Command(long: "retries", help: "Retries per failing sector", default: "2")
+    retries: u64,
+    @cli.Command(long: "format", help: "Report format: json, dfxml, or both", default: "both")
+    format: str,
+    @cli.Command(long: "dry-run", help: "Scan and hash without writing recovered files")
+    dry_run: bool,
+    @cli.Command(long: "dedup", help: "Skip writing files with duplicate SHA-256")
+    dedup: bool,
+    @cli.Command(long: "offset", help: "Start byte offset", default: "0")
+    offset: u64,
+    @cli.Command(long: "size", help: "Max bytes to scan (0 = full image)", default: "0")
+    size: u64,
+    @cli.Command(long: "force", help: "Bypass output-path safety check")
+    force: bool,
+    @cli.Command(positional: true, help: "Disk image or raw device path (read-only)")
+    source: Vec<str>,
+}
+
+/// `bloodcovery undelete IMAGE [-o DIR] [--partition -1] [--fs auto] ...`
+@derive(cli.Command)
+pub struct UndeleteArgs {
+    @cli.Command(short: "o", long: "output", help: "Output directory", default: "recovered")
+    output: str,
+    @cli.Command(long: "partition", help: "Partition index to scan (-1 = all)", default: "-1")
+    partition: i64,
+    @cli.Command(long: "fs", help: "Filesystem override: auto, ntfs, fat32, ext4", default: "auto")
+    fs_kind: str,
+    @cli.Command(long: "format", help: "Report format: json, dfxml, or both", default: "both")
+    format: str,
+    @cli.Command(long: "dry-run", help: "Scan and hash without writing recovered files")
+    dry_run: bool,
+    @cli.Command(long: "retries", help: "Retries per failing sector", default: "2")
+    retries: u64,
+    @cli.Command(long: "size", help: "Explicit image/device size in bytes (0 = auto-detect)", default: "0")
+    size: u64,
+    @cli.Command(long: "force", help: "Bypass output-path safety check")
+    force: bool,
+    @cli.Command(positional: true, help: "Disk image or raw device path (read-only)")
+    source: Vec<str>,
+}
+
+/// `bloodcovery recover IMAGE [-o DIR] [--types all] ...`
+@derive(cli.Command)
+pub struct RecoverArgs {
+    @cli.Command(short: "o", long: "output", help: "Output directory", default: "recovered")
+    output: str,
+    @cli.Command(long: "types", help: "Comma-separated carving types or 'all'", default: "all")
+    types: str,
+    @cli.Command(long: "format", help: "Report format: json, dfxml, or both", default: "both")
+    format: str,
+    @cli.Command(long: "dry-run", help: "Scan and hash without writing recovered files")
+    dry_run: bool,
+    @cli.Command(long: "dedup", help: "Skip writing duplicate carved files")
+    dedup: bool,
+    @cli.Command(long: "retries", help: "Retries per failing sector", default: "2")
+    retries: u64,
+    @cli.Command(long: "size", help: "Explicit image/device size in bytes (0 = auto-detect)", default: "0")
+    size: u64,
+    @cli.Command(long: "force", help: "Bypass output-path safety check")
+    force: bool,
+    @cli.Command(positional: true, help: "Disk image or raw device path (read-only)")
+    source: Vec<str>,
+}
+
+priv fn validate_safety(src: str, out_dir: str, force: bool) -> bool needs { std.sys.Stdio } {
+    if force {
+        return true
+    }
+    let res = try bloodcovery.core.source.check_safe_output(src, out_dir)
+    match res {
+        .Ok(_) => true,
+        .Err(bloodcovery.core.source.SafetyError { message }) => {
+            std.sys.Stdio.eprintln("bloodcovery: safety refusal: $message (use --force to override)")
+            false
+        },
+    }
+}
+
+priv fn run_inspect(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = try cli.parse_versioned<InspectArgs>("bloodcovery inspect", version(), args)
+    let a = match parsed {
+        .Ok(v) => v,
+        .Err(u) => return cli.report(u),
+    }
+    if a.source.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodcovery inspect IMAGE [--size N]")
+        return 2
+    }
+    let src = a.source[0]
+    let fd = std.sys.Fs.open(src, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let ov: Option<u64> = if a.size > 0 { .Some(a.size) } else { .None }
+    let total = bloodcovery.core.source.detect_size(fd, ov)?
+    let fref: view std.os.Fd = fd
+    let bad = bloodcovery.core.source.BadMap.new()
+    let vols = provide { bloodcovery.core.source.RawDisk.File(fref, total) } {
+        bloodcovery.core.fs.inspect_volumes(bloodcovery.core.source.ReadConfig {}, mut bad)
+    }
+    let out = "source: $src ($total bytes)\n"
+    if vols.is_empty() {
+        out.push("no GPT/MBR partition or recognized filesystem found (use 'carve' for raw signature recovery)\n")
+    } else {
+        for v in vols {
+            out.push("  [#${v.index}] scheme=${v.scheme}\tfs=${v.fs_kind}\toffset=${v.offset}\tsize=${v.size}\tlabel='${v.label}'\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn run_image(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = try cli.parse_versioned<ImageArgs>("bloodcovery image", version(), args)
+    let a = match parsed {
+        .Ok(v) => v,
+        .Err(u) => return cli.report(u),
+    }
+    if a.paths.len() != 2 {
+        std.sys.Stdio.eprintln("usage: bloodcovery image SOURCE DEST [--map FILE] [--block-size N] [--sector N] [--retries N]")
+        return 2
+    }
+    let src = a.paths[0]
+    let dst = a.paths[1]
+    if !validate_safety(src, dst, false) {
+        return 2
+    }
+    let ov: Option<u64> = if a.size > 0 { .Some(a.size) } else { .None }
+    let map_opt: Option<str> = if a.map_path.is_empty() { .None } else { .Some(a.map_path.clone()) }
+    let opts = bloodcovery.core.imager.ImageOptions {
+        block_size: a.block_size,
+        sector: a.sector,
+        retries: a.retries,
+        size_override: ov,
+    }
+    let rep = bloodcovery.core.imager.clone_disk(src, dst, map_opt, opts)?
+    std.sys.Stdio.write_out("imaged ${rep.recovered_bytes}/${rep.total_bytes} bytes (${rep.bad_bytes} bad bytes in ${rep.bad_ranges.len()} range(s))\n")?
+    0
+}
+
+priv fn run_carve(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = try cli.parse_versioned<CarveArgs>("bloodcovery carve", version(), args)
+    let a = match parsed {
+        .Ok(v) => v,
+        .Err(u) => return cli.report(u),
+    }
+    if a.source.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodcovery carve IMAGE [-o DIR] [--types all]")
+        return 2
+    }
+    let src = a.source[0]
+    if !validate_safety(src, a.output, a.force) {
+        return 2
+    }
+    let kinds_res = try bloodcovery.core.carve.Kind.parse_filter(a.types)
+    let kinds = match kinds_res {
+        .Ok(ks) => ks,
+        .Err(bloodcovery.core.carve.InvalidKind { name }) => {
+            std.sys.Stdio.eprintln("bloodcovery: unknown file type '$name'")
+            return 2
+        },
+    }
+    let opts = bloodcovery.core.scanner.Options {
+        sector: a.sector,
+        retries: a.retries,
+        start_offset: a.offset,
+        max_bytes: a.size,
+        dry_run: a.dry_run,
+        dedup: a.dedup,
+    }
+    let res = bloodcovery.core.scanner.run(src, a.output, opts, kinds)?
+    let entries: Vec<bloodcovery.core.report.ReportEntry> = []
+    for f in res.files {
+        entries.push(bloodcovery.core.report.from_carved(f))
+    }
+    let rep = bloodcovery.core.report.Report {
+        tool: "bloodcovery",
+        version: version(),
+        source: src.clone(),
+        bytes_scanned: res.bytes_scanned,
+        bad_sectors: move res.bad_sectors,
+        entries,
+    }
+    bloodcovery.core.report.write_reports(a.output, rep, a.format)?
+    std.sys.Stdio.write_out("carved ${rep.entries.len()} file(s) from ${rep.bytes_scanned} bytes (${rep.bad_sectors.len()} bad range(s))\n")?
+    0
+}
+
+priv fn recover_one_volume(v: bloodcovery.core.fs.Volume, sub_out: str, kind: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    if kind == "ntfs" {
+        bloodcovery.core.fs.ntfs.recover(v.offset, sub_out, opts, mut bad)?
+    } else if kind == "fat32" {
+        bloodcovery.core.fs.fat32.recover(v.offset, sub_out, opts, mut bad)?
+    } else if kind == "ext4" {
+        bloodcovery.core.fs.ext4.recover(v.offset, sub_out, opts, mut bad)?
+    } else {
+        []
+    }
+}
+
+priv fn undelete_volumes(src: str, out_dir: str, partition: i64, fs_override: str, dry_run: bool, retries: u64, size_override: u64) -> (Vec<bloodcovery.core.fs.RecoveredEntry>, Vec<bloodcovery.core.source.BadRange>, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(src, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let ov: Option<u64> = if size_override > 0 { .Some(size_override) } else { .None }
+    let total = bloodcovery.core.source.detect_size(fd, ov)?
+    let fref: view std.os.Fd = fd
+    let bad = bloodcovery.core.source.BadMap.new()
+    let opts = bloodcovery.core.fs.UndeleteOptions { retries, dry_run }
+    let all_entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
+    provide { bloodcovery.core.source.RawDisk.File(fref, total) } {
+        let vols = bloodcovery.core.fs.inspect_volumes(bloodcovery.core.source.ReadConfig { retries }, mut bad)
+        let multi = vols.len() > 1
+        for v in vols {
+            if partition >= 0 && v.index != partition.to_u64() {
+                continue
+            }
+            let kind = if fs_override == "auto" { v.fs_kind } else { fs_override }
+            let found = if multi {
+                let sub_out = std.path.join(out_dir, "part_${v.index}_$kind")
+                recover_one_volume(v, sub_out, kind, opts, mut bad)?
+            } else {
+                recover_one_volume(v, out_dir, kind, opts, mut bad)?
+            }
+            for e in move found {
+                all_entries.push(move e)
+            }
+        }
+    }
+    (all_entries, move bad.ranges, total)
+}
+
+priv fn run_undelete(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = try cli.parse_versioned<UndeleteArgs>("bloodcovery undelete", version(), args)
+    let a = match parsed {
+        .Ok(v) => v,
+        .Err(u) => return cli.report(u),
+    }
+    if a.source.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodcovery undelete IMAGE [-o DIR] [--partition -1] [--fs auto]")
+        return 2
+    }
+    let src = a.source[0]
+    if !validate_safety(src, a.output, a.force) {
+        return 2
+    }
+    let (found, bad_ranges, total) = undelete_volumes(src, a.output, a.partition, a.fs_kind, a.dry_run, a.retries, a.size)?
+    let entries: Vec<bloodcovery.core.report.ReportEntry> = []
+    for e in found {
+        entries.push(bloodcovery.core.report.from_undeleted(e))
+    }
+    let rep = bloodcovery.core.report.Report {
+        tool: "bloodcovery",
+        version: version(),
+        source: src.clone(),
+        bytes_scanned: total,
+        bad_sectors: bad_ranges,
+        entries,
+    }
+    bloodcovery.core.report.write_reports(a.output, rep, a.format)?
+    std.sys.Stdio.write_out("undeleted ${rep.entries.len()} file(s) (${rep.bad_sectors.len()} bad range(s))\n")?
+    0
+}
+
+priv fn run_recover(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = try cli.parse_versioned<RecoverArgs>("bloodcovery recover", version(), args)
+    let a = match parsed {
+        .Ok(v) => v,
+        .Err(u) => return cli.report(u),
+    }
+    if a.source.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodcovery recover IMAGE [-o DIR] [--types all]")
+        return 2
+    }
+    let src = a.source[0]
+    if !validate_safety(src, a.output, a.force) {
+        return 2
+    }
+    let kinds_res = try bloodcovery.core.carve.Kind.parse_filter(a.types)
+    let kinds = match kinds_res {
+        .Ok(ks) => ks,
+        .Err(bloodcovery.core.carve.InvalidKind { name }) => {
+            std.sys.Stdio.eprintln("bloodcovery: unknown file type '$name'")
+            return 2
+        },
+    }
+    let undel_dir = std.path.join(a.output, "undeleted")
+    let carve_dir = std.path.join(a.output, "carved")
+    let (undel, bad_u, total) = undelete_volumes(src, undel_dir, -1, "auto", a.dry_run, a.retries, a.size)?
+    let carve_res = bloodcovery.core.scanner.run(
+        src,
+        carve_dir,
+        bloodcovery.core.scanner.Options {
+            retries: a.retries,
+            dry_run: a.dry_run,
+            dedup: a.dedup,
+            size_override: a.size,
+        },
+        kinds,
+    )?
+    let entries: Vec<bloodcovery.core.report.ReportEntry> = []
+    for e in undel {
+        entries.push(bloodcovery.core.report.from_undeleted(e))
+    }
+    for f in carve_res.files {
+        entries.push(bloodcovery.core.report.from_carved(f))
+    }
+    let bad_all = bad_u
+    for b in carve_res.bad_sectors {
+        bad_all.push(b)
+    }
+    let rep = bloodcovery.core.report.Report {
+        tool: "bloodcovery",
+        version: version(),
+        source: src.clone(),
+        bytes_scanned: total,
+        bad_sectors: bad_all,
+        entries,
+    }
+    bloodcovery.core.report.write_reports(a.output, rep, a.format)?
+    std.sys.Stdio.write_out("recovered ${undel.len()} undeleted + ${carve_res.files.len()} carved file(s)\n")?
+    0
+}
+
+/// Dispatches subcommands using an explicit argument slice (easy to test directly).
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+        return try {
+            std.sys.Stdio.write_out(usage_text())?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+    if args[0] == "-V" || args[0] == "--version" {
+        return try {
+            std.sys.Stdio.write_out("bloodcovery ${version()}\n")?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+    let cmd = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    try {
+        match cmd {
+            "inspect" => run_inspect(rest)?,
+            "image" => run_image(rest)?,
+            "carve" => run_carve(rest)?,
+            "undelete" => run_undelete(rest)?,
+            "recover" => run_recover(rest)?,
+            _ => {
+                std.sys.Stdio.eprintln("bloodcovery: unknown command '$cmd'\n\n${usage_text()}")
+                2
+            },
+        }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("bloodcovery: I/O error ($kind) on '$path'")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    dispatch(std.os.args())
+}

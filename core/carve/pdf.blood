@@ -1,0 +1,45 @@
+/// PDF carving: from `%PDF-X.Y` to the last `%%EOF` before the next PDF header.
+namespace bloodcovery.core.pdf
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x39u8
+}
+
+/// `%PDF-X.Y` where X and Y are ASCII digits.
+pub fn matches(d: [u8], at: u64) -> bool {
+    at <= d.len() && d.len() - at >= 8 && d[at] == 0x25u8 && d[at + 1] == 0x50u8 && d[at + 2] == 0x44u8 && d[at + 3] == 0x46u8 && d[at + 4] == 0x2Du8 && is_digit(d[at + 5]) && d[at + 6] == 0x2Eu8 && is_digit(d[at + 7])
+}
+
+/// Skips the end-of-line (`\r\n`, `\n` or `\r`) that may follow `%%EOF`.
+priv fn skip_eol(d: [u8], i: u64) -> u64 {
+    if i < d.len() && d[i] == 0x0Du8 {
+        if i + 1 < d.len() && d[i + 1] == 0x0Au8 {
+            return i + 2
+        }
+        return i + 1
+    }
+    if i < d.len() && d[i] == 0x0Au8 {
+        return i + 1
+    }
+    i
+}
+
+/// Length of the PDF starting at `d[0]`. Incremental updates append further
+/// `%%EOF` markers, so the last one before the next `%PDF-` header wins.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    let limit = d.find(8, d.len(), b"%PDF-")
+    let last = loop (from: u64 = 8, best: u64 = 0) {
+        let p = d.find(from, limit, b"%%EOF")
+        if p == limit {
+            break best
+        }
+        continue(p + 5, skip_eol(d, p + 5))
+    }
+    if last == 0 {
+        return .NeedMore
+    }
+    .Complete { len: last }
+}

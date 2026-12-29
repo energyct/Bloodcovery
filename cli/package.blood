@@ -1,0 +1,9 @@
+Package {
+    name: "bloodcovery"
+    version: "0.1.0"
+    entry: "bloodcovery.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bloodcovery.core", caps: [.Fs] }
+    ]
+}

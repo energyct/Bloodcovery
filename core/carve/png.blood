@@ -1,0 +1,65 @@
+/// PNG carving: walks length-prefixed chunks up to IEND, validating every IEEE CRC-32.
+namespace bloodcovery.core.png
+
+/// The 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
+pub fn matches(d: [u8], at: u64) -> bool {
+    at <= d.len() && d.len() - at >= 8 && d[at] == 0x89u8 && d[at + 1] == 0x50u8 && d[at + 2] == 0x4Eu8 && d[at + 3] == 0x47u8 && d[at + 4] == 0x0Du8 && d[at + 5] == 0x0Au8 && d[at + 6] == 0x1Au8 && d[at + 7] == 0x0Au8
+}
+
+priv fn is_letter(b: u8) -> bool {
+    (b >= 0x41u8 && b <= 0x5Au8) || (b >= 0x61u8 && b <= 0x7Au8)
+}
+
+/// Chunk types are four ASCII letters.
+priv fn valid_type(d: [u8], i: u64) -> bool {
+    is_letter(d[i]) && is_letter(d[i + 1]) && is_letter(d[i + 2]) && is_letter(d[i + 3])
+}
+
+priv fn is_ihdr(d: [u8], i: u64) -> bool {
+    d[i] == 0x49u8 && d[i + 1] == 0x48u8 && d[i + 2] == 0x44u8 && d[i + 3] == 0x52u8
+}
+
+priv fn is_iend(d: [u8], i: u64) -> bool {
+    d[i] == 0x49u8 && d[i + 1] == 0x45u8 && d[i + 2] == 0x4Eu8 && d[i + 3] == 0x44u8
+}
+
+/// PNG caps chunk lengths at 2^31 - 1.
+priv fn max_chunk() -> u64 {
+    2147483647
+}
+
+/// Length of the PNG starting at `d[0]`. Verifies chunk type bytes, IHDR first, and CRC-32.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    loop (i: u64 = 8, first: bool = true) {
+        if i >= d.len() || d.len() - i < 8 {
+            break .NeedMore
+        }
+        let len = bloodcovery.core.carve.be32(d, i)
+        if len > max_chunk() || !valid_type(d, i + 4) {
+            break .Invalid
+        }
+        if first && (len != 13 || !is_ihdr(d, i + 4)) {
+            break .Invalid
+        }
+        let need = 12 + len
+        if d.len() - i < need {
+            break .NeedMore
+        }
+        let crc_got = std.hash.crc32(d[i + 4..i + 8 + len])
+        let crc_want = bloodcovery.core.carve.be32(d, i + 8 + len).to_u32()
+        if crc_got != crc_want {
+            break .Invalid
+        }
+        let end = i + need
+        if is_iend(d, i + 4) {
+            if len != 0 {
+                break .Invalid
+            }
+            break .Complete { len: end }
+        }
+        continue(end, false)
+    }
+}

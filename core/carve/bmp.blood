@@ -1,0 +1,33 @@
+/// BMP carving: validates `BM` header, reserved zeroes, DIB header size, and pixel offset.
+namespace bloodcovery.core.bmp
+
+priv fn is_valid_dib(sz: u64) -> bool {
+    sz == 12 || sz == 40 || sz == 52 || sz == 56 || sz == 108 || sz == 124
+}
+
+/// `BM` signature with zeroed reserved fields and a known DIB header size.
+pub fn matches(d: [u8], at: u64) -> bool {
+    if at > d.len() || d.len() - at < 18 {
+        return false
+    }
+    if d[at] != 0x42u8 || d[at + 1] != 0x4Du8 {
+        return false
+    }
+    let reserved_ok = d[at + 6] == 0u8 && d[at + 7] == 0u8 && d[at + 8] == 0u8 && d[at + 9] == 0u8
+    let file_size = bloodcovery.core.carve.le32(d, at + 2)
+    let pixel_off = bloodcovery.core.carve.le32(d, at + 10)
+    let dib = bloodcovery.core.carve.le32(d, at + 14)
+    reserved_ok && file_size >= 26 && file_size <= bloodcovery.core.carve.Kind.Bmp.max_size() && pixel_off >= 26 && pixel_off < file_size && is_valid_dib(dib)
+}
+
+/// Length of the BMP image starting at `d[0]`.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    let file_size = bloodcovery.core.carve.le32(d, 2)
+    if d.len() < file_size {
+        return .NeedMore
+    }
+    .Complete { len: file_size }
+}

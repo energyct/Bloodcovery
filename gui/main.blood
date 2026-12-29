@@ -1,0 +1,318 @@
+/// Bloodcovery Windows 11 Light Fluent GUI entrypoint with native dialogs and background worker loop.
+namespace bloodcovery.gui
+
+priv fn make_request(s: AppState, kind: JobKind) -> JobRequest {
+    JobRequest {
+        gen: s.job_gen,
+        kind,
+        source: s.source_field.value.trim(),
+        output_dir: s.output_field.value.trim(),
+        image_dest: s.image_dest_field.value.trim(),
+        partition: s.selected_partition,
+        mode: s.mode,
+        formats: s.formats,
+        dedup: s.dedup,
+        dry_run: s.dry_run,
+        export_dfxml: s.export_dfxml,
+        retries: s.retries,
+        sector_size: s.sector_size,
+        block_size: s.block_size,
+    }
+}
+
+priv fn reset_progress(mut s: AppState, kind: JobKind, phase: str) {
+    s.job_gen += 1
+    s.job_kind = kind
+    s.progress_phase = phase.clone()
+    s.progress_done = 0
+    s.progress_total = 0
+    s.progress_files = 0
+    s.progress_bad = 0
+    s.banner_text = ""
+}
+
+/// Handles desktop dialog actions, job validation/launch, and pure UI state messages.
+pub fn handle_desktop_action(mut s: AppState, move msg: Msg) -> Option<JobRequest> needs { ui.desktop.Host } {
+    match move msg {
+        .BrowseSourceFile => {
+            if !(s.job_kind is .None) {
+                return .None
+            }
+            let res = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Seleziona immagine disco"),
+                can_choose_files: true,
+                can_choose_directories: false,
+                allowed_extensions: ["img", "dd", "raw", "bin", "iso"],
+            })
+            match res {
+                .Ok(.Some(paths)) => {
+                    if !paths.is_empty() {
+                        if s.source_field.value != paths[0] {
+                            s.source_field.set(paths[0])
+                            reset_source_inspection(mut s)
+                        }
+                        s.banner_text = ""
+                    }
+                },
+                .Ok(.None) => (),
+                .Err(e) => set_banner(mut s, "warn", "Impossibile aprire la finestra file: $e"),
+            }
+            .None
+        },
+        .BrowseOutputDir => {
+            if !(s.job_kind is .None) {
+                return .None
+            }
+            let res = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Seleziona cartella di destinazione"),
+                can_choose_files: false,
+                can_choose_directories: true,
+            })
+            match res {
+                .Ok(.Some(paths)) => {
+                    if !paths.is_empty() {
+                        s.output_field.set(paths[0])
+                        s.banner_text = ""
+                    }
+                },
+                .Ok(.None) => (),
+                .Err(e) => set_banner(mut s, "warn", "Impossibile aprire la finestra cartella: $e"),
+            }
+            .None
+        },
+        .BrowseImageDest => {
+            if !(s.job_kind is .None) {
+                return .None
+            }
+            let res = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                title: .Some("Salva immagine disco"),
+                default_name: .Some("disco_recuperato.img"),
+                allowed_extensions: ["img", "dd"],
+            })
+            match res {
+                .Ok(.Some(path)) => {
+                    s.image_dest_field.set(path)
+                    s.banner_text = ""
+                },
+                .Ok(.None) => (),
+                .Err(e) => set_banner(mut s, "warn", "Impossibile aprire la finestra di salvataggio: $e"),
+            }
+            .None
+        },
+        .RevealPath(p) => {
+            if !p.is_empty() {
+                match try ui.desktop.reveal_file(p) {
+                    .Ok(_) => (),
+                    .Err(e) => set_banner(mut s, "warn", "Impossibile aprire '$p': $e"),
+                }
+            }
+            .None
+        },
+        .StartInspect => {
+            if !(s.job_kind is .None) || s.source_field.value.trim().is_empty() {
+                return .None
+            }
+            reset_progress(mut s, .Inspecting, "Avvio ispezione...")
+            .Some(make_request(s, .Inspecting))
+        },
+        .StartRecovery => {
+            if !(s.job_kind is .None) {
+                return .None
+            }
+            if s.source_field.value.trim().is_empty() || s.output_field.value.trim().is_empty() {
+                set_banner(mut s, "warn", "Imposta sia l'origine sia la cartella di destinazione.")
+                return .None
+            }
+            if s.mode is .CarveOnly && selected_kinds(s.formats).is_empty() {
+                set_banner(mut s, "warn", "Seleziona almeno un formato per il carving.")
+                return .None
+            }
+            if safety_check(s.source_field.value, s.output_field.value) is .Some(err) {
+                set_banner(mut s, "danger", err)
+                return .None
+            }
+            reset_progress(mut s, .Recovering, "Avvio recupero...")
+            .Some(make_request(s, .Recovering))
+        },
+        .StartImaging => {
+            if !(s.job_kind is .None) {
+                return .None
+            }
+            if s.source_field.value.trim().is_empty() || s.image_dest_field.value.trim().is_empty() {
+                set_banner(mut s, "warn", "Imposta sia l'origine sia il percorso del file immagine.")
+                return .None
+            }
+            if safety_check(s.source_field.value, s.image_dest_field.value) is .Some(err) {
+                set_banner(mut s, "danger", err)
+                return .None
+            }
+            reset_progress(mut s, .Imaging, "Avvio clonazione...")
+            .Some(make_request(s, .Imaging))
+        },
+        other => {
+            apply_pure(mut s, move other)
+            .None
+        },
+    }
+}
+
+priv fn run_shell_loop() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.tasks.Tasks } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: 1180.0, h: 760.0 },
+            min: .Some(ui.Size { w: 940.0, h: 620.0 }),
+        },
+        theme: ui.tokens.Theme.Light,
+    }
+    let s = initial_state()
+    let icon_rgba = decode_rgba_48()
+    let opened = false
+    let clean = true
+    let exit_code: u8 = 0u8
+    let running = true
+
+    defer {
+        if !clean {
+            r.abort_turn()
+        }
+    }
+
+    let cmd_ch = std.sync.Channel.new<Option<JobRequest>>(4)
+    let done_ch = std.sync.Channel.new<WorkerDone>(4)
+    let prog_sh = std.sync.Shared.new_mutex(bloodcovery.core.source.ProgressSnapshot {})
+    defer std.sync.Shared.release_mutex(move prog_sh)
+    defer std.sync.Channel.release(move done_ch)
+    defer std.sync.Channel.release(move cmd_ch)
+
+    scope {
+        let worker = fork {
+            let w_prog = prog_sh.share()
+            let w_ctrl = bloodcovery.core.source.JobControl.from_shared(move w_prog)
+            defer bloodcovery.core.source.JobControl.release(move w_ctrl)
+            loop {
+                match try cmd_ch.recv() {
+                    .Ok(.Some(req)) => {
+                        let out = execute_job(req, .Some(w_ctrl))
+                        let _ = done_ch.try_send(move out)
+                    },
+                    _ => break,
+                }
+            }
+        }
+        defer {
+            prog_sh.with_mutex { mut snap => snap.cancelled = true }
+            cmd_ch.close()
+            let _ = std.tasks.Task.join_ok(move worker)
+        }
+
+        while running && !r.should_exit() {
+            clean = false
+            r.sh.clear()
+            r.sh.window_with(ui.app.MAIN, "Bloodcovery", spec)
+            if !(s.job_kind is .None) {
+                r.sh.every("poll", std.time.millis(50), .Tick)
+            }
+            r.reconcile_windows()
+            if !opened {
+                if !r.is_open(ui.app.MAIN) {
+                    clean = true
+                    exit_code = 2u8
+                    running = false
+                    break
+                }
+                if icon_rgba.len() == 9216 {
+                    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                        s.icon = sh.upload_image(icon_rgba, ICON_SIZE, ICON_SIZE)
+                    }
+                }
+                opened = true
+            }
+            let pump = r.begin_pre_shell()
+            loop {
+                match move pump {
+                    .Done => {
+                        if r.is_post_route() {
+                            break
+                        }
+                        if r.check_quit_after_step() {
+                            clean = true
+                            running = false
+                            break
+                        }
+                        let qp = r.maybe_queue_quit()
+                        if !(qp is .Done) {
+                            pump = move qp
+                            continue
+                        }
+                        r.reconcile_wakes()
+                        r.begin_post_route()
+                        pump = r.poll_and_begin_route()
+                    },
+                    .Draw { slot } => {
+                        let leased = r.take_slot(slot)
+                        if move leased is .Some(lw) {
+                            defer r.restore_slot(slot, move lw)
+                            draw_app(s, mut lw.session.scene.draft)
+                        }
+                        pump = r.after_draw()
+                    },
+                    .On { slot, msg } => {
+                        let _ = r.begin_on_any(slot)
+                        let sink = ui.Cmds.new<Msg>()
+                        match move msg {
+                            .CancelJob => {
+                                if !(s.job_kind is .None) {
+                                    prog_sh.with_mutex { mut snap => snap.cancelled = true }
+                                    set_banner(mut s, "warn", "Annullamento richiesto, chiusura operazione in corso...")
+                                }
+                            },
+                            .Tick => {
+                                prog_sh.with_mutex { mut snap =>
+                                    s.progress_phase = snap.phase.clone()
+                                    s.progress_done = snap.done_bytes
+                                    s.progress_total = snap.total_bytes
+                                    s.progress_files = snap.files_found
+                                    s.progress_bad = snap.bad_bytes
+                                }
+                                if done_ch.try_recv() is .Ok(done) {
+                                    let _ = apply_worker_done(mut s, move done)
+                                }
+                            },
+                            other => {
+                                if handle_desktop_action(mut s, move other) is .Some(req) {
+                                    prog_sh.with_mutex { mut snap =>
+                                        snap.phase = "Avvio..."
+                                        snap.done_bytes = 0
+                                        snap.total_bytes = 0
+                                        snap.files_found = 0
+                                        snap.bad_bytes = 0
+                                        snap.cancelled = false
+                                    }
+                                    if cmd_ch.try_send(.Some(move req)) is .Err(_) {
+                                        s.job_kind = .None
+                                        set_banner(mut s, "danger", "Impossibile accodare il lavoro sul thread in background.")
+                                    }
+                                }
+                            },
+                        }
+                        r.invalidate(ui.app.MAIN)
+                        pump = r.end_on_any(slot, move sink)
+                    },
+                    .ShellChange { .. } => {
+                        pump = .Done
+                    },
+                }
+            }
+            clean = true
+        }
+    }
+    exit_code
+}
+
+pub fn main() -> u8 needs { std.sys.Fs } {
+    provide { ui.WindowHost, ui.desktop.Host.Live, std.tasks.PoolTasks } {
+        run_shell_loop()
+    }
+}

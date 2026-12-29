@@ -1,0 +1,96 @@
+namespace bloodcovery.core.scanner
+
+/// Image of `sectors` zeroed 512-byte sectors with `file` written at sector `at`.
+fn image_with(sectors: u64, at: u64, file: [u8]) -> Vec<u8> {
+    let img = Vec.filled(sectors * 512, 0u8)
+    for i in 0..file.len() {
+        img[at * 512 + i] = file[i]
+    }
+    img
+}
+
+fn push_chunk(mut v: Vec<u8>, tag: [u8], payload: [u8]) {
+    v.push_u32_be(payload.len().to_u32())
+    let start = v.len()
+    v.push_bytes(tag)
+    v.push_bytes(payload)
+    v.push_u32_be(std.hash.crc32(v.view_of()[start..v.len()]))
+}
+
+fn tiny_png() -> Vec<u8> {
+    let v: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    push_chunk(mut v, b"IHDR", [0u8, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
+    push_chunk(mut v, b"IEND", [])
+    v
+}
+
+test "align_up rounds to the next sector" {
+    assert align_up(0, 512) == 0
+    assert align_up(1, 512) == 512
+    assert align_up(512, 512) == 512
+    assert align_up(513, 512) == 1024
+}
+
+test "scanner recovers a png with sha256 from a raw image" {
+    provide { std.sys.MemFs } {
+        let png = tiny_png()
+        let want_hash = std.enc.hex_32(std.crypto.sha256(png))
+        std.sys.Fs.write("disk.img", image_with(16, 3, png))?
+        let res = run("disk.img", "out", Options { chunk: 2048, window: 64 }, bloodcovery.core.carve.Kind.all())?
+        assert res.files.len() == 1
+        assert res.files[0].offset == 1536
+        assert res.files[0].len == png.len()
+        assert res.files[0].name == "f3.png"
+        assert res.files[0].sha256 == want_hash
+        assert res.files[0].status == "recovered"
+        assert std.sys.Fs.read("out/f3.png")? == png
+    }
+}
+
+test "scanner supports dedup and dry_run" {
+    provide { std.sys.MemFs } {
+        let png = tiny_png()
+        let img = image_with(16, 2, png)
+        for i in 0..png.len() {
+            img[6 * 512 + i] = png[i]
+        }
+        std.sys.Fs.write("dup.img", img)?
+        let d = run("dup.img", "out_dedup", Options { chunk: 2048, window: 64, dedup: true }, [.Png])?
+        assert d.files.len() == 2
+        assert d.files[0].status == "recovered"
+        assert d.files[1].status == "duplicate"
+        assert std.sys.Fs.exists("out_dedup/f2.png")?
+        assert !std.sys.Fs.exists("out_dedup/f6.png")?
+
+        let dr = run("dup.img", "out_dry", Options { chunk: 2048, window: 64, dry_run: true }, [.Png])?
+        assert dr.files.len() == 2
+        assert dr.files[0].status == "dry_run"
+        assert !std.sys.Fs.exists("out_dry/f2.png")?
+    }
+}
+
+test "scanner ignores a png cut off by the end of the image" {
+    provide { std.sys.MemFs } {
+        let png = tiny_png()
+        let img = image_with(2, 1, png)
+        img.truncate(512 + 20)
+        std.sys.Fs.write("cut.img", img)?
+        let res = run("cut.img", "out", Options { chunk: 1024, window: 16 }, [.Png])?
+        assert res.files.len() == 0
+    }
+}
+
+test "scanner halts cleanly when JobControl is cancelled" {
+    provide { std.sys.MemFs } {
+        let png = tiny_png()
+        std.sys.Fs.write("cancel.img", image_with(32, 4, png))?
+        let ctrl = bloodcovery.core.source.JobControl.new()
+        defer bloodcovery.core.source.JobControl.release(move ctrl)
+        ctrl.cancel()
+        let res = run_with_progress("cancel.img", "out_cancel", Options { chunk: 1024, window: 64 }, [.Png], .Some(ctrl))?
+        let snap = ctrl.snapshot()
+        assert snap.cancelled
+        assert res.files.len() == 0
+        assert res.bytes_scanned == 0
+    }
+}

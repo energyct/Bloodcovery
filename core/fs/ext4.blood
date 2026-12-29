@@ -1,0 +1,328 @@
+/// Read-only ext4 deleted-file recovery via superblock, inode tables, extent trees, and dir-entry slack.
+namespace bloodcovery.core.fs.ext4
+
+priv struct SuperInfo {
+    inodes_count: u64,
+    blocks_count: u64,
+    first_data_block: u64,
+    block_size: u64,
+    blocks_per_group: u64,
+    inodes_per_group: u64,
+    inode_size: u64,
+    desc_size: u64,
+    is_64bit: bool,
+    groups: u64,
+}
+
+priv fn parse_super(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<SuperInfo> needs { bloodcovery.core.source.RawDisk } {
+    let sb = bloodcovery.core.fs.read_bytes(vol_offset + 1024, 1024, cfg, mut bad)
+    if sb.len() < 1024 {
+        return .None
+    }
+    let d = sb.view_of()
+    if bloodcovery.core.carve.le16(d, 56) != 0xEF53 {
+        return .None
+    }
+    let inodes_count = bloodcovery.core.carve.le32(d, 0)
+    let blocks_lo = bloodcovery.core.carve.le32(d, 4)
+    let first_data = bloodcovery.core.carve.le32(d, 20)
+    let log_bs = bloodcovery.core.carve.le32(d, 24)
+    if log_bs > 6 {
+        return .None
+    }
+    let block_size = 1024u64 << log_bs
+    let bpg = bloodcovery.core.carve.le32(d, 32)
+    let ipg = bloodcovery.core.carve.le32(d, 40)
+    if inodes_count == 0 || bpg == 0 || ipg == 0 {
+        return .None
+    }
+    let rev = bloodcovery.core.carve.le32(d, 76)
+    let inode_size = if rev >= 1 { bloodcovery.core.carve.le16(d, 88) } else { 128 }
+    if inode_size < 128 || inode_size > 1024 {
+        return .None
+    }
+    let incompat = bloodcovery.core.carve.le32(d, 96)
+    let is_64 = (incompat & 0x80) != 0
+    let blocks_hi = if is_64 { bloodcovery.core.carve.le32(d, 336) } else { 0 }
+    let blocks_count = (blocks_hi << 32) | blocks_lo
+    let raw_desc = if is_64 { bloodcovery.core.carve.le16(d, 254) } else { 32 }
+    let desc_size = if raw_desc < 32 { 32 } else { raw_desc }
+    if desc_size > 1024 {
+        return .None
+    }
+    let groups = (inodes_count + ipg - 1) / ipg
+    .Some(SuperInfo {
+        inodes_count,
+        blocks_count,
+        first_data_block: first_data,
+        block_size,
+        blocks_per_group: bpg,
+        inodes_per_group: ipg,
+        inode_size,
+        desc_size,
+        is_64bit: is_64,
+        groups,
+    })
+}
+
+priv fn inode_table_block(s: SuperInfo, vol_offset: u64, group: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<u64> needs { bloodcovery.core.source.RawDisk } {
+    let bgdt_block: u64 = if s.block_size == 1024 { 2 } else { 1 }
+    let off = vol_offset + bgdt_block * s.block_size + group * s.desc_size
+    let bgd = bloodcovery.core.fs.read_bytes(off, s.desc_size, cfg, mut bad)
+    if bgd.len() < 32 {
+        return .None
+    }
+    let lo = bloodcovery.core.carve.le32(bgd.view_of(), 8)
+    let hi = if s.is_64bit && s.desc_size >= 44 && bgd.len() >= 44 {
+        bloodcovery.core.carve.le32(bgd.view_of(), 40)
+    } else {
+        0
+    }
+    let blk = (hi << 32) | lo
+    if blk == 0 {
+        return .None
+    }
+    .Some(blk)
+}
+
+priv fn collect_extents(s: SuperInfo, vol_offset: u64, node: [u8], depth_left: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, mut runs: Vec<(u64, u64)>) needs { bloodcovery.core.source.RawDisk } {
+    if node.len() < 12 || bloodcovery.core.carve.le16(node, 0) != 0xF30A {
+        return
+    }
+    let entries = bloodcovery.core.carve.le16(node, 2)
+    let depth = bloodcovery.core.carve.le16(node, 6)
+    let max_entries = (node.len() - 12) / 12
+    let count = std.num.min(entries, max_entries)
+    if depth == 0 {
+        for i in 0..count {
+            let p = 12 + i * 12
+            let raw_len = bloodcovery.core.carve.le16(node, p + 4)
+            let is_sparse = raw_len > 32768
+            let blk_len = if is_sparse { raw_len - 32768 } else { raw_len }
+            if blk_len == 0 || blk_len > std.u64.MAX / s.block_size {
+                continue
+            }
+            if is_sparse {
+                runs.push((0, blk_len * s.block_size))
+            } else {
+                let start_hi = bloodcovery.core.carve.le16(node, p + 6)
+                let start_lo = bloodcovery.core.carve.le32(node, p + 8)
+                let phys = (start_hi << 32) | start_lo
+                if phys > 0 && phys < s.blocks_count && phys <= std.u64.MAX / s.block_size {
+                    runs.push((vol_offset + phys * s.block_size, blk_len * s.block_size))
+                }
+            }
+        }
+        return
+    }
+    if depth_left == 0 {
+        return
+    }
+    for i in 0..count {
+        let p = 12 + i * 12
+        let leaf_lo = bloodcovery.core.carve.le32(node, p + 4)
+        let leaf_hi = bloodcovery.core.carve.le16(node, p + 8)
+        let leaf = (leaf_hi << 32) | leaf_lo
+        if leaf > 0 && leaf < s.blocks_count && leaf <= std.u64.MAX / s.block_size {
+            let child = bloodcovery.core.fs.read_bytes(vol_offset + leaf * s.block_size, s.block_size, cfg, mut bad)
+            collect_extents(s, vol_offset, child.view_of(), depth_left - 1, cfg, mut bad, mut runs)
+        }
+    }
+}
+
+priv fn collect_block_runs(s: SuperInfo, vol_offset: u64, inode: [u8], cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<(u64, u64)> needs { bloodcovery.core.source.RawDisk } {
+    let flags = bloodcovery.core.carve.le32(inode, 32)
+    let runs: Vec<(u64, u64)> = []
+    if (flags & 0x80000) != 0 {
+        collect_extents(s, vol_offset, inode[40..100], 5, cfg, mut bad, mut runs)
+        return runs
+    }
+    // Classic direct blocks (0..12) plus single indirect block (12).
+    for i in 0..12 {
+        let blk = bloodcovery.core.carve.le32(inode, 40 + i * 4)
+        if blk == 0 {
+            continue
+        }
+        if blk < s.blocks_count && blk <= std.u64.MAX / s.block_size {
+            runs.push((vol_offset + blk * s.block_size, s.block_size))
+        }
+    }
+    let ind = bloodcovery.core.carve.le32(inode, 40 + 48)
+    if ind > 0 && ind < s.blocks_count && ind <= std.u64.MAX / s.block_size {
+        let buf = bloodcovery.core.fs.read_bytes(vol_offset + ind * s.block_size, s.block_size, cfg, mut bad)
+        let n = buf.len() / 4
+        for j in 0..n {
+            let blk = bloodcovery.core.carve.le32(buf.view_of(), j * 4)
+            if blk > 0 && blk < s.blocks_count && blk <= std.u64.MAX / s.block_size {
+                runs.push((vol_offset + blk * s.block_size, s.block_size))
+            }
+        }
+    }
+    runs
+}
+
+priv fn align4(n: u64) -> u64 {
+    let r = n % 4
+    if r == 0 { n } else { n + 4 - r }
+}
+
+/// Scans an ext4 directory block for deleted entries hiding in `rec_len` slack gaps.
+priv fn scan_dir_slack(s: SuperInfo, blk: [u8], mut names: Map<u64, str>) {
+    let pos: u64 = 0
+    while pos + 8 <= blk.len() {
+        let ino = bloodcovery.core.carve.le32(blk, pos)
+        let rec_len = bloodcovery.core.carve.le16(blk, pos + 4)
+        let nlen = blk[pos + 6].to_u64()
+        if rec_len < 8 || rec_len > blk.len() - pos {
+            break
+        }
+        let actual = if ino == 0 { 8 } else { align4(8 + nlen) }
+        let slack = pos + actual
+        let rec_end = pos + rec_len
+        while slack + 8 < rec_end {
+            let s_ino = bloodcovery.core.carve.le32(blk, slack)
+            let s_rec = bloodcovery.core.carve.le16(blk, slack + 4)
+            let s_nlen = blk[slack + 6].to_u64()
+            if s_ino > 0 && s_ino <= s.inodes_count && s_nlen > 0 && s_nlen <= 255 && slack + 8 + s_nlen <= rec_end {
+                let raw = blk[slack + 8..slack + 8 + s_nlen]
+                let candidate = std.text.from_utf8_lossy(raw)
+                if candidate != "." && candidate != ".." {
+                    names.insert(s_ino, candidate)
+                }
+                let step = if s_rec >= 8 && s_rec <= rec_end - slack { s_rec } else { align4(8 + s_nlen) }
+                slack += step
+            } else {
+                break
+            }
+        }
+        pos = rec_end
+    }
+}
+
+priv fn guess_ext(data: [u8]) -> str {
+    if bloodcovery.core.carve.detect(bloodcovery.core.carve.Kind.all(), data, 0) is .Some(k) {
+        return ".$k.ext()"
+    }
+    ""
+}
+
+/// Recovers deleted regular files from the ext4 volume at `vol_offset` with optional progress/cancellation.
+pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap, ctrl: Option<view bloodcovery.core.source.JobControl>) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    let cfg = bloodcovery.core.source.ReadConfig { sector: opts.sector, retries: opts.retries }
+    let .Some(s) = parse_super(vol_offset, cfg, mut bad) else {
+        return []
+    }
+    let deleted_names: Map<u64, str> = Map.new()
+    let max_groups = std.num.min(s.groups, 4096)
+    bloodcovery.core.source.report_progress(ctrl, "Scansione directory ext4", 0, max_groups, 0, bad.total_bad_bytes)
+
+    // Pass 1: scan live directories to recover deleted filenames from slack space.
+    for g in 0..max_groups {
+        if bloodcovery.core.source.is_job_cancelled(ctrl) {
+            return []
+        }
+        let .Some(tbl_blk) = inode_table_block(s, vol_offset, g, cfg, mut bad) else {
+            continue
+        }
+        let tbl_off = vol_offset + tbl_blk * s.block_size
+        let max_ino = std.num.min(s.inodes_per_group, 65536)
+        for i in 0..max_ino {
+            let ino_num = g * s.inodes_per_group + i + 1
+            if ino_num > s.inodes_count {
+                break
+            }
+            let ino_bytes = bloodcovery.core.fs.read_bytes(tbl_off + i * s.inode_size, s.inode_size, cfg, mut bad)
+            if ino_bytes.len() < 128 {
+                continue
+            }
+            let mode = bloodcovery.core.carve.le16(ino_bytes.view_of(), 0)
+            let dtime = bloodcovery.core.carve.le32(ino_bytes.view_of(), 20)
+            let links = bloodcovery.core.carve.le16(ino_bytes.view_of(), 26)
+            if (mode & 0xF000) == 0x4000 && dtime == 0 && links > 0 {
+                let sz = bloodcovery.core.carve.le32(ino_bytes.view_of(), 4)
+                let runs = collect_block_runs(s, vol_offset, ino_bytes.view_of(), cfg, mut bad)
+                let dir_data = bloodcovery.core.fs.read_offset_len_list(runs, std.num.min(sz, 16777216), cfg, mut bad)
+                let bo: u64 = 0
+                while bo + s.block_size <= dir_data.len() {
+                    scan_dir_slack(s, dir_data.view_of()[bo..bo + s.block_size], mut deleted_names)
+                    bo += s.block_size
+                }
+            }
+        }
+        bloodcovery.core.source.report_progress(ctrl, "Scansione directory ext4", g + 1, max_groups, 0, bad.total_bad_bytes)
+    }
+
+    // Pass 2: recover deleted regular file inodes.
+    let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
+    for g in 0..max_groups {
+        if bloodcovery.core.source.is_job_cancelled(ctrl) {
+            break
+        }
+        let .Some(tbl_blk) = inode_table_block(s, vol_offset, g, cfg, mut bad) else {
+            continue
+        }
+        let tbl_off = vol_offset + tbl_blk * s.block_size
+        let max_ino = std.num.min(s.inodes_per_group, 65536)
+        for i in 0..max_ino {
+            if (i % 64) == 0 && bloodcovery.core.source.is_job_cancelled(ctrl) {
+                break
+            }
+            let ino_num = g * s.inodes_per_group + i + 1
+            if ino_num > s.inodes_count {
+                break
+            }
+            let ino_off = tbl_off + i * s.inode_size
+            let ino_bytes = bloodcovery.core.fs.read_bytes(ino_off, s.inode_size, cfg, mut bad)
+            if ino_bytes.len() < 128 {
+                continue
+            }
+            let d = ino_bytes.view_of()
+            let mode = bloodcovery.core.carve.le16(d, 0)
+            let size_lo = bloodcovery.core.carve.le32(d, 4)
+            let mtime = bloodcovery.core.carve.le32(d, 16).to_i64()
+            let dtime = bloodcovery.core.carve.le32(d, 20)
+            let links = bloodcovery.core.carve.le16(d, 26)
+            let size_hi = bloodcovery.core.carve.le32(d, 108)
+            let file_size = (size_hi << 32) | size_lo
+            if (mode & 0xF000) == 0x8000 && (dtime != 0 || links == 0) && file_size > 0 && file_size <= opts.max_file_bytes {
+                let runs = collect_block_runs(s, vol_offset, d, cfg, mut bad)
+                if runs.is_empty() {
+                    continue
+                }
+                let data = bloodcovery.core.fs.read_offset_len_list(runs, file_size, cfg, mut bad)
+                if data.is_empty() {
+                    continue
+                }
+                let hash = std.enc.hex_32(std.crypto.sha256(data))
+                let raw_name = match deleted_names.get_view(ino_num) {
+                    .Some(n) => n.to_owned(),
+                    .None => {
+                        let ext = guess_ext(data)
+                        "inode_$ino_num$ext"
+                    },
+                }
+                let safe_name = bloodcovery.core.fs.sanitize_segment(raw_name)
+                let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, safe_name, data, opts.dry_run)?
+                let conf = if deleted_names.contains(ino_num) { "high" } else { "medium" }
+                entries.push(bloodcovery.core.fs.RecoveredEntry {
+                    name: safe_name,
+                    path: saved_path,
+                    fs_kind: "ext4",
+                    offset: ino_off,
+                    len: data.len(),
+                    sha256: hash,
+                    confidence: conf,
+                    mtime_unix: mtime,
+                    status,
+                })
+            }
+        }
+        bloodcovery.core.source.report_progress(ctrl, "Scansione inode ext4", g + 1, max_groups, entries.len(), bad.total_bad_bytes)
+    }
+    entries
+}
+
+/// Recovers deleted regular files from the ext4 volume at `vol_offset`.
+pub fn recover(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    recover_with_progress(vol_offset, out_dir, opts, mut bad, .None)?
+}

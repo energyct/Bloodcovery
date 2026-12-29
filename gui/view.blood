@@ -1,0 +1,478 @@
+/// Windows 11 Light Fluent views for Bloodcovery (zero AI slop, high contrast, Italian copy).
+namespace bloodcovery.gui
+
+priv fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, tab: NavTab, active_tab: NavTab, badge: str) {
+    let active = tab == active_tab
+    let row_st = v.style(ui.Style {
+        bg: .Some(if active { c_accent_tint() } else { c_sidebar() }),
+        hover_bg: .Some(if active { c_accent_tint() } else { c_nav_hover() }),
+        pressed_bg: .Some(c_border()),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 9.0),
+    })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(if active { c_accent() } else { ui.Color.clear() }),
+        radius: 2.0,
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(if active { c_accent_pressed() } else { c_ink() }),
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+    })
+    v.row(key, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        v.on_click(.SelectTab(tab))
+        v.rect("rail", ui.Box { style: bar_st, w: .Fixed(3.0), h: .Fixed(18.0) })
+        v.row("pill", ui.Box { style: row_st, w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("lbl", label, .Fill, .Hug, lbl_st)
+            if !badge.is_empty() {
+                draw_pill(mut v, "cnt", badge, if active { "accent" } else { "neutral" })
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let sb = sidebar_style(mut v)
+    let title_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(16.0, ui.FACE_BOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let safe_st = v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.all(12.0),
+    })
+    let safe_title = v.style(ui.Style { color: .Some(c_ok_fg()), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let safe_body = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let badge_res = if s.results.is_empty() { "" } else { "${s.results.len()}" }
+
+    v.col("sidebar", ui.Box { style: sb, w: .Fixed(236.0), h: .Fill, gap: 6.0 }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+            if s.icon.is_none() {
+                let mark_st = v.style(ui.Style { bg: .Some(c_accent()), radius: 8.0 })
+                let letter_st = v.style(ui.Style {
+                    color: .Some(c_white()),
+                    font: ui.Font.sized(18.0, ui.FACE_BOLD),
+                    text_align: .Some(.Center),
+                })
+                v.row("mark", ui.Box { style: mark_st, w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center }) { mut v =>
+                    v.text_box("b", "B", .Fill, .Hug, letter_st)
+                }
+            } else {
+                v.image("brand_icon", ui.Size { w: 38.0, h: 38.0 }, s.icon)
+            }
+            v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.text("name", "Bloodcovery", title_st)
+                v.text("ver", "v0.1.0 - Data Recovery", sub_st)
+            }
+        }
+        v.spacer("nav_gap", .Fill, .Fixed(10.0))
+        draw_nav_item(mut v, "nav_src", "Origine e Partizioni", .Source, s.tab, "")
+        draw_nav_item(mut v, "nav_rec", "Recupero Dati", .Recover, s.tab, "")
+        draw_nav_item(mut v, "nav_img", "Clona Disco", .Image, s.tab, "")
+        draw_nav_item(mut v, "nav_res", "Risultati", .Results, s.tab, badge_res)
+        v.space()
+        v.col("safety_box", ui.Box { style: safe_st, gap: 4.0 }) { mut v =>
+            v.text("st", "Protezione sola lettura", safe_title)
+            v.text("sb", "La sorgente non viene mai scritta. Salva sempre su un altro disco.", safe_body)
+        }
+    }
+}
+
+priv fn draw_section_head(mut v: ui.View<Msg>, title: str, subtitle: str) {
+    let h_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(22.0, ui.FACE_BOLD) })
+    let p_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("h", title, h_st)
+        v.text("p", subtitle, p_st)
+    }
+}
+
+priv fn draw_progress_card(s: AppState, mut v: ui.View<Msg>, key: str) {
+    let busy = !(s.job_kind is .None)
+    if !busy {
+        return
+    }
+    let st = card_style(mut v)
+    let title_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let frac: f32 = if s.progress_total > 0 {
+        let p = s.progress_done.to_f32() / s.progress_total.to_f32()
+        if p > 1.0 { 1.0 } else { p }
+    } else {
+        0.0
+    }
+    let pct = (frac * 100.0).to_u64()
+    let phase = if s.progress_phase.is_empty() { "Elaborazione in corso..." } else { s.progress_phase }
+    v.col(key, ui.Box { style: st, gap: 10.0 }) { mut v =>
+        v.row("pr_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("ph", phase, .Fill, .Hug, title_st)
+            if s.progress_total > 0 {
+                v.text_box("pct", "$pct%", .Hug, .Hug, title_st)
+            }
+        }
+        draw_fluent_progress_bar(mut v, "bar", frac)
+        v.row("pr_meta", ui.Box { gap: 16.0 }) { mut v =>
+            v.text("bytes", "${format_bytes(s.progress_done)} / ${format_bytes(s.progress_total)}", meta_st)
+            v.text("files", "File trovati: ${s.progress_files}", meta_st)
+            v.text("bad", "Settori illeggibili: ${format_bytes(s.progress_bad)}", meta_st)
+        }
+    }
+}
+
+priv fn draw_source_tab(s: AppState, mut v: ui.View<Msg>) {
+    let busy = !(s.job_kind is .None)
+    let card = card_style(mut v)
+    let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let src_empty = s.source_field.value.trim().is_empty()
+
+    draw_section_head(mut v, "Origine e Partizioni", "Seleziona un'immagine disco (.img/.dd) oppure un'unità fisica Windows e ispeziona le partizioni.")
+
+    v.col("src_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
+        v.text("t", "Percorso sorgente (sola lettura)", lbl_st)
+        v.row("src_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("src_field_wrap", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "src_input", "Percorso immagine o unità", s.source_field, .Light) { move ch => Msg.SourceChanged(move ch) }
+            }
+            let br_st = secondary_btn_style(mut v, busy)
+            v.button_box("btn_browse_src", "Sfoglia immagine...", .Hug, .Hug, br_st, .BrowseSourceFile)
+        }
+        let split_at = std.num.min(3, s.detected_drives.len())
+        v.row("drives_row_a", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.text("dlbl", "Accesso rapido:", hint_st)
+            for i in 0..split_at {
+                let d = s.detected_drives[i]
+                let active = s.source_field.value.trim() == d
+                let cs = chip_style(mut v, active)
+                v.button_box("drv_$i", d, .Hug, .Hug, cs, .PickDriveChip(d.clone()))
+            }
+        }
+        if s.detected_drives.len() > 3 {
+            v.row("drives_row_b", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                for i in 3..s.detected_drives.len() {
+                    let d = s.detected_drives[i]
+                    let active = s.source_field.value.trim() == d
+                    let cs = chip_style(mut v, active)
+                    v.button_box("drv_$i", d, .Hug, .Hug, cs, .PickDriveChip(d.clone()))
+                }
+            }
+        }
+        v.row("src_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            let insp_dis = busy || src_empty
+            let p_st = primary_btn_style(mut v, insp_dis)
+            v.button_box("btn_inspect", "Ispeziona sorgente", .Hug, .Hug, p_st, .StartInspect)
+            if busy {
+                let d_st = danger_btn_style(mut v)
+                v.button_box("btn_cancel_src", "Annulla", .Hug, .Hug, d_st, .CancelJob)
+            }
+            v.space()
+            if s.source_size_bytes > 0 {
+                v.text("sz", "Dimensione: ${format_bytes(s.source_size_bytes)}", hint_st)
+            }
+        }
+    }
+
+    draw_progress_card(s, mut v, "src_progress")
+
+    v.col("part_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
+        v.row("part_head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("pt", "Partizioni rilevate (GPT / MBR / Raw)", lbl_st)
+            v.space()
+            if !s.volumes.is_empty() {
+                let all_st = chip_style(mut v, s.selected_partition == -1)
+                v.button_box("part_all", "Tutte le partizioni", .Hug, .Hug, all_st, .SelectPartition(-1))
+            }
+        }
+        if s.volumes.is_empty() {
+            let empty_msg = if s.inspected_once {
+                "Nessuna partizione GPT/MBR o filesystem noto rilevato. Procedi su Recupero Dati in modalità Solo carving."
+            } else {
+                "Premi 'Ispeziona sorgente' per rilevare partizioni NTFS, FAT32 ed ext4."
+            }
+            v.text("empty", empty_msg, hint_st)
+        } else {
+            let hdr_st = v.style(ui.Style { bg: .Some(c_subtle()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+            let th_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })
+            v.row("phdr", ui.Box { style: hdr_st, gap: 10.0 }) { mut v =>
+                v.text_box("c0", "#", .Fixed(36.0), .Hug, th_st)
+                v.text_box("c1", "Schema", .Fixed(72.0), .Hug, th_st)
+                v.text_box("c2", "Filesystem", .Fixed(92.0), .Hug, th_st)
+                v.text_box("c3", "Offset", .Fixed(110.0), .Hug, th_st)
+                v.text_box("c4", "Dimensione", .Fixed(110.0), .Hug, th_st)
+                v.text_box("c5", "Etichetta", .Fill, .Hug, th_st)
+            }
+            for i in 0..s.volumes.len() {
+                let vol = s.volumes[i]
+                let selected = s.selected_partition == vol.index.to_i64()
+                let row_st = v.style(ui.Style {
+                    bg: .Some(if selected { c_accent_tint() } else { c_card() }),
+                    hover_bg: .Some(c_subtle()),
+                    border: .Some(if selected { c_accent() } else { c_border() }),
+                    border_w: 1.0,
+                    radius: 6.0,
+                    pad: ui.Insets.xy(10.0, 8.0),
+                })
+                let cell_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }) { mut v =>
+                    v.on_click(.SelectPartition(vol.index.to_i64()))
+                    v.text_box("idx", "${vol.index}", .Fixed(36.0), .Hug, cell_st)
+                    v.text_box("sch", vol.scheme, .Fixed(72.0), .Hug, cell_st)
+                    v.row("fs_cell", ui.Box { w: .Fixed(92.0), align: .Center }) { mut v =>
+                        draw_pill(mut v, "fs", vol.fs_kind, if vol.fs_kind == "unknown" { "neutral" } else { "accent" })
+                    }
+                    v.text_box("off", "${vol.offset}", .Fixed(110.0), .Hug, cell_st)
+                    v.text_box("sz", format_bytes(vol.size), .Fixed(110.0), .Hug, cell_st)
+                    v.text_box("lbl", if vol.label.is_empty() { "-" } else { vol.label }, .Fill, .Hug, cell_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_recover_tab(s: AppState, mut v: ui.View<Msg>) {
+    let busy = !(s.job_kind is .None)
+    let card = card_style(mut v)
+    let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let unsafe_msg = safety_check(s.source_field.value, s.output_field.value)
+    let src_empty = s.source_field.value.trim().is_empty()
+    let out_empty = s.output_field.value.trim().is_empty()
+
+    draw_section_head(mut v, "Recupero Dati", "Combina il recupero diretto da filesystem (NTFS, FAT32, ext4) con il file carving basato sulle firme.")
+    draw_progress_card(s, mut v, "rec_progress")
+
+    v.col("mode_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
+        v.text("mt", "Modalità di recupero", lbl_st)
+        v.row("mode_row", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_box("m_full", "Completo (Consigliato)", .Hug, .Hug, chip_style(mut v, s.mode is .Full), .SelectMode(.Full))
+            v.button_box("m_undel", "Solo file cancellati (FS)", .Hug, .Hug, chip_style(mut v, s.mode is .UndeleteOnly), .SelectMode(.UndeleteOnly))
+            v.button_box("m_carve", "Solo carving (firme)", .Hug, .Hug, chip_style(mut v, s.mode is .CarveOnly), .SelectMode(.CarveOnly))
+        }
+        if s.selected_partition >= 0 {
+            v.text("part_note", "Partizione selezionata: #${s.selected_partition} (modifica in Origine e Partizioni).", hint_st)
+        } else {
+            v.text("part_note", "Verranno analizzate tutte le partizioni rilevate.", hint_st)
+        }
+    }
+
+    v.col("dst_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
+        v.text("dt", "Cartella di destinazione (disco diverso)", lbl_st)
+        v.row("dst_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("dst_wrap", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "out_input", "Cartella di output", s.output_field, .Light) { move ch => Msg.OutputChanged(move ch) }
+            }
+            v.button_box("btn_browse_out", "Scegli cartella...", .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseOutputDir)
+        }
+        if unsafe_msg is .Some(msg) {
+            let err_st = v.style(ui.Style { bg: .Some(c_danger_bg()), border: .Some(c_danger_fg()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
+            let et_st = v.style(ui.Style { color: .Some(c_danger_fg()), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+            v.row("safety_warn", ui.Box { style: err_st }) { mut v =>
+                v.text_box("sw", msg, .Fill, .Hug, et_st)
+            }
+        }
+    }
+
+    v.col("opt_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
+        v.text("ot", "Formati e opzioni", lbl_st)
+        if !(s.mode is .UndeleteOnly) {
+            v.row("fmt_row_a", ui.Box { gap: 8.0 }) { mut v =>
+                v.button_box("f_img", "Immagini (JPG/PNG/GIF/BMP)", .Hug, .Hug, chip_style(mut v, s.formats.images), .ToggleFormat(0u8))
+                v.button_box("f_doc", "PDF", .Hug, .Hug, chip_style(mut v, s.formats.docs), .ToggleFormat(1u8))
+                v.button_box("f_arc", "ZIP/DOCX/GZ", .Hug, .Hug, chip_style(mut v, s.formats.archives), .ToggleFormat(2u8))
+            }
+            v.row("fmt_row_b", ui.Box { gap: 8.0 }) { mut v =>
+                v.button_box("f_med", "MP4/MOV/WAV/MP3", .Hug, .Hug, chip_style(mut v, s.formats.media), .ToggleFormat(3u8))
+                v.button_box("f_db", "SQLite", .Hug, .Hug, chip_style(mut v, s.formats.databases), .ToggleFormat(4u8))
+            }
+        }
+        draw_fluent_switch(mut v, "sw_dedup", "Deduplica file identici (SHA-256)", s.dedup, .ToggleDedup)
+        draw_fluent_switch(mut v, "sw_dry", "Modalità simulazione (dry-run, senza scrivere file)", s.dry_run, .ToggleDryRun)
+        draw_fluent_switch(mut v, "sw_dfxml", "Genera anche report forense DFXML 1.0 oltre a JSON", s.export_dfxml, .ToggleDfxml)
+        v.row("ret_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("rl", "Tentativi per settore illeggibile:", hint_st)
+            v.button_box("r0", "0", .Hug, .Hug, chip_style(mut v, s.retries == 0), .SetRetries(0))
+            v.button_box("r1", "1", .Hug, .Hug, chip_style(mut v, s.retries == 1), .SetRetries(1))
+            v.button_box("r2", "2", .Hug, .Hug, chip_style(mut v, s.retries == 2), .SetRetries(2))
+            v.button_box("r4", "4", .Hug, .Hug, chip_style(mut v, s.retries == 4), .SetRetries(4))
+        }
+    }
+
+    let start_dis = busy || src_empty || out_empty || unsafe_msg.is_some()
+    v.row("rec_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.button_box("btn_start_rec", "Avvia recupero", .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartRecovery)
+        if busy {
+            v.button_box("btn_cancel_rec", "Annulla", .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
+        }
+    }
+}
+
+priv fn draw_image_tab(s: AppState, mut v: ui.View<Msg>) {
+    let busy = !(s.job_kind is .None)
+    let card = card_style(mut v)
+    let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let unsafe_msg = safety_check(s.source_field.value, s.image_dest_field.value)
+    let src_empty = s.source_field.value.trim().is_empty()
+    let dst_empty = s.image_dest_field.value.trim().is_empty()
+
+    draw_section_head(mut v, "Clona Disco (2 passate)", "Copia prima i blocchi sani e poi isola i settori danneggiati stile ddrescue, salvando una mappa JSON.")
+
+    v.col("img_dst_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
+        v.text("it", "Immagine di destinazione (.img)", lbl_st)
+        v.text("isrc", "Origine attuale: ${if src_empty { "(non impostata)" } else { s.source_field.value }}", hint_st)
+        v.row("idst_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("idst_wrap", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "img_out_input", "Percorso file .img", s.image_dest_field, .Light) { move ch => Msg.ImageDestChanged(move ch) }
+            }
+            v.button_box("btn_browse_img", "Salva immagine come...", .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseImageDest)
+        }
+        if unsafe_msg is .Some(msg) {
+            let err_st = v.style(ui.Style { bg: .Some(c_danger_bg()), border: .Some(c_danger_fg()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
+            let et_st = v.style(ui.Style { color: .Some(c_danger_fg()), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+            v.row("img_safety_warn", ui.Box { style: err_st }) { mut v =>
+                v.text_box("isw", msg, .Fill, .Hug, et_st)
+            }
+        }
+    }
+
+    v.col("img_opts", ui.Box { style: card, gap: 10.0 }) { mut v =>
+        v.text("io", "Parametri di acquisizione", lbl_st)
+        v.row("blk_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("bl", "Blocco passata 1:", hint_st)
+            v.button_box("b64", "64 KiB", .Hug, .Hug, chip_style(mut v, s.block_size == 65536), .SetBlockSize(65536))
+            v.button_box("b256", "256 KiB", .Hug, .Hug, chip_style(mut v, s.block_size == 262144), .SetBlockSize(262144))
+            v.button_box("b1m", "1 MiB", .Hug, .Hug, chip_style(mut v, s.block_size == 1048576), .SetBlockSize(1048576))
+        }
+        v.row("sec_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("sl", "Settore passata 2:", hint_st)
+            v.button_box("s512", "512 B", .Hug, .Hug, chip_style(mut v, s.sector_size == 512), .SetSectorSize(512))
+            v.button_box("s4096", "4096 B", .Hug, .Hug, chip_style(mut v, s.sector_size == 4096), .SetSectorSize(4096))
+        }
+    }
+
+    let start_dis = busy || src_empty || dst_empty || unsafe_msg.is_some()
+    v.row("img_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.button_box("btn_start_img", "Avvia clonazione (2 passate)", .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartImaging)
+        if busy {
+            v.button_box("btn_cancel_img", "Annulla", .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
+        }
+        if !s.last_imaged_path.is_empty() && !busy {
+            v.button_box("btn_use_clone", "Usa questa immagine come sorgente", .Hug, .Hug, secondary_btn_style(mut v, false), .UseClonedImage)
+        }
+    }
+    draw_progress_card(s, mut v, "img_progress")
+}
+
+priv fn draw_stat_card(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    let st = stat_card_style(mut v)
+    let l_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+    let v_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(19.0, ui.FACE_BOLD) })
+    v.col(key, ui.Box { style: st, w: .Fill, gap: 4.0 }) { mut v =>
+        v.text("l", label, l_st)
+        v.text("v", value, v_st)
+    }
+}
+
+priv fn draw_results_tab(s: AppState, mut v: ui.View<Msg>) {
+    let card = card_style(mut v)
+    let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bad_total: u64 = 0
+    for b in s.bad_sectors {
+        bad_total += b.len
+    }
+    let filtered = filtered_indices(s)
+    let has_out = !s.last_output_dir.is_empty()
+
+    draw_section_head(mut v, "Risultati del Recupero", "Esplora i file trovati, verifica gli hash SHA-256 e apri la cartella o i report generati.")
+
+    v.row("stats_row", ui.Box { gap: 10.0 }) { mut v =>
+        draw_stat_card(mut v, "st_files", "File trovati", "${s.results.len()}")
+        draw_stat_card(mut v, "st_bytes", "Scansionati", format_bytes(s.bytes_scanned))
+        draw_stat_card(mut v, "st_bad", "Danneggiati", format_bytes(bad_total))
+        draw_stat_card(mut v, "st_fmt", "Report", if s.export_dfxml { "JSON + DFXML" } else { "JSON" })
+    }
+
+    v.col("res_toolbar", ui.Box { style: card, gap: 10.0 }) { mut v =>
+        v.row("tb_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("flt_all", "Tutti", .Hug, .Hug, chip_style(mut v, s.result_filter is .All), .SetResultFilter(.All))
+            v.button_box("flt_undel", "File cancellati", .Hug, .Hug, chip_style(mut v, s.result_filter is .Undeleted), .SetResultFilter(.Undeleted))
+            v.button_box("flt_carve", "Carving", .Hug, .Hug, chip_style(mut v, s.result_filter is .Carved), .SetResultFilter(.Carved))
+            v.col("srch_wrap", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "search_input", "Filtra per nome o estensione", s.search_field, .Light) { move ch => Msg.SearchChanged(move ch) }
+            }
+        }
+        v.row("tb_actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("btn_open_dir", "Apri cartella output", .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(s.last_output_dir.clone()))
+            let json_path = if has_out { std.path.join(s.last_output_dir, "report.json") } else { "" }
+            let dfxml_path = if has_out { std.path.join(s.last_output_dir, "report.dfxml") } else { "" }
+            v.button_box("btn_open_json", "Apri report.json", .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(json_path))
+            v.button_box("btn_open_dfxml", "Apri report.dfxml", .Hug, .Hug, secondary_btn_style(mut v, !has_out || !s.export_dfxml), .RevealPath(dfxml_path))
+            v.space()
+            v.button_box("btn_new_scan", "Nuova scansione", .Hug, .Hug, secondary_btn_style(mut v, false), .NewScan)
+        }
+    }
+
+    v.col("res_table", ui.Box { style: card, gap: 8.0 }) { mut v =>
+        if filtered.is_empty() {
+            v.text("empty", "Nessun risultato corrisponde ai filtri correnti.", hint_st)
+        } else {
+            let hdr_st = v.style(ui.Style { bg: .Some(c_subtle()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+            let th_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })
+            v.row("rhdr", ui.Box { style: hdr_st, gap: 8.0 }) { mut v =>
+                v.text_box("c0", "Metodo", .Fixed(76.0), .Hug, th_st)
+                v.text_box("c1", "Percorso relativo", .Fill, .Hug, th_st)
+                v.text_box("c2", "Dimensione", .Fixed(92.0), .Hug, th_st)
+                v.text_box("c3", "Affidabilità", .Fixed(110.0), .Hug, th_st)
+                v.text_box("c4", "SHA-256", .Fixed(116.0), .Hug, th_st)
+            }
+            let shown = std.num.min(filtered.len(), 200)
+            let row_st = v.style(ui.Style {
+                bg: .Some(c_card()),
+                border: .Some(c_border()),
+                border_w: 1.0,
+                radius: 5.0,
+                pad: ui.Insets.xy(10.0, 6.0),
+            })
+            let cell_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            let mono_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+            for k in 0..shown {
+                let e = s.results[filtered[k]]
+                v.row_ix(k, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+                    v.row("m_cell", ui.Box { w: .Fixed(76.0), align: .Center }) { mut v =>
+                        draw_pill(mut v, "m", e.method, if e.method == "carve" { "accent" } else { "neutral" })
+                    }
+                    v.text_box("p", e.path, .Fill, .Hug, cell_st)
+                    v.text_box("sz", format_bytes(e.len), .Fixed(92.0), .Hug, cell_st)
+                    v.row("cf_cell", ui.Box { w: .Fixed(110.0), align: .Center }) { mut v =>
+                        draw_pill(mut v, "cf", e.confidence, e.confidence)
+                    }
+                    v.text_box("h", short_hash(e.sha256), .Fixed(116.0), .Hug, mono_st)
+                }
+            }
+            if filtered.len() > shown {
+                v.text("more", "Mostrati i primi $shown di ${filtered.len()} file. Usa il filtro sopra o apri report.json per l'elenco completo.", hint_st)
+            }
+        }
+    }
+}
+
+/// Top-level draw callback shared by the live Windows app and headless layout/contrast tests.
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let canvas_st = v.style(ui.Style { bg: .Some(c_canvas()) })
+    v.row("root", ui.Box { style: canvas_st, h: .Fill }) { mut v =>
+        draw_sidebar(s, mut v)
+        v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("content", ui.Box { pad: ui.Insets.all(20.0), gap: 13.0 }) { mut v =>
+                if !s.banner_text.is_empty() {
+                    draw_banner(mut v, s.banner_tone, s.banner_text)
+                }
+                match s.tab {
+                    .Source => draw_source_tab(s, mut v),
+                    .Recover => draw_recover_tab(s, mut v),
+                    .Image => draw_image_tab(s, mut v),
+                    .Results => draw_results_tab(s, mut v),
+                }
+            }
+        }
+    }
+}

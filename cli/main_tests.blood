@@ -1,0 +1,54 @@
+namespace bloodcovery
+
+fn mk_png() -> Vec<u8> {
+    let v: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let ihdr: Vec<u8> = [0x49u8, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]
+    v.push_u32_be(13u32)
+    v.push_bytes(ihdr)
+    v.push_u32_be(std.hash.crc32(ihdr))
+    let iend: Vec<u8> = [0x49u8, 0x45, 0x4E, 0x44]
+    v.push_u32_be(0u32)
+    v.push_bytes(iend)
+    v.push_u32_be(std.hash.crc32(iend))
+    v
+}
+
+test "cli help and version succeed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert dispatch(["--help"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("COMMANDS:")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert dispatch(["--version"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("0.1.0")
+    }
+}
+
+test "cli carve writes recovered file, json, and dfxml reports" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let img = Vec.filled(8 * 512, 0u8)
+        let png = mk_png()
+        for i in 0..png.len() {
+            img[512 + i] = png[i]
+        }
+        std.sys.Fs.write("test.img", img)?
+        assert dispatch(["carve", "test.img", "-o", "out_cli", "--format", "both"]) == 0
+        assert std.sys.Fs.exists("out_cli/f1.png")?
+        assert std.sys.Fs.exists("out_cli/report.json")?
+        assert std.sys.Fs.exists("out_cli/report.dfxml")?
+        assert std.sys.Fs.read("out_cli/f1.png")? == png
+    }
+}
+
+test "cli refuses unsafe output equal to source" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("same.img", Vec.filled(512, 0u8))?
+        assert dispatch(["carve", "same.img", "-o", "same.img"]) == 2
+    }
+}
+
+test "cli unknown subcommand exits 2" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert dispatch(["bogus"]) == 2
+    }
+}

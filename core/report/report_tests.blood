@@ -1,0 +1,38 @@
+namespace bloodcovery.core.report
+
+test "encode_json and encode_dfxml produce valid structured output with XML escaping" {
+    let rep = Report {
+        tool: "bloodcovery",
+        version: "0.1.0",
+        source: "disk<1>&\"test\".img",
+        bytes_scanned: 4096,
+        bad_sectors: [bloodcovery.core.source.BadRange { offset: 512, len: 512 }],
+        entries: [
+            ReportEntry {
+                method: "ntfs",
+                name: "a&b.txt",
+                path: "Docs/a&b.txt",
+                kind: "ntfs",
+                offset: 2048,
+                len: 12,
+                sha256: "abcd",
+                confidence: "high",
+                status: "recovered",
+                mtime_unix: 1700000000,
+            },
+        ],
+    }
+    let j = encode_json(rep)
+    assert j.contains("\"tool\": \"bloodcovery\"")
+    assert j.contains("\"offset\": 512")
+    let decoded = std.json.decode<Report>(j)?
+    assert decoded.entries.len() == 1
+    assert decoded.bad_sectors.len() == 1
+
+    let x = encode_dfxml(rep)
+    assert x.contains("<dfxml xmloutputversion=\"1.0\" xmlns:bloodcovery=\"urn:bloodcovery:dfxml:1\">")
+    assert x.contains("disk&lt;1&gt;&amp;&quot;test&quot;.img")
+    assert x.contains("<filename>Docs/a&amp;b.txt</filename>")
+    assert x.contains("<hashdigest type=\"sha256\">abcd</hashdigest>")
+    assert x.contains("<range offset=\"512\" len=\"512\"/>")
+}

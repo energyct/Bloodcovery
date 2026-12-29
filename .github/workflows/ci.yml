@@ -1,0 +1,115 @@
+name: CI Build & Test
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "v0.0.26"
+  BLOOD_LINUX_ARCHIVE: "blood-0.0.26-linux-x86_64.tar.gz"
+
+jobs:
+  quick-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate manifests, icon assets, and safety invariants
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, struct
+
+          root = pathlib.Path(".")
+          for p in ("workspace.blood", "core/package.blood", "cli/package.blood", "gui/package.blood"):
+              assert (root / p).is_file(), f"missing {p}"
+              print(f"OK {p}")
+
+          core_manifest = (root / "core/package.blood").read_text(encoding="utf-8")
+          assert "ffi:" not in core_manifest, "core/package.blood must remain pure Blood with zero FFI"
+          print("OK core zero-FFI invariant")
+
+          png = (root / "assets/bloodcovery.png").read_bytes()
+          assert png[:8] == b"\x89PNG\r\n\x1a\n", "invalid PNG signature"
+          w, h = struct.unpack(">II", png[16:24])
+          assert (w, h) == (1024, 1024), f"unexpected icon size {(w, h)}"
+          print(f"OK assets/bloodcovery.png: {w}x{h}")
+
+          ico_root = (root / "assets/bloodcovery.ico").read_bytes()
+          ico_gui = (root / "gui/assets/bloodcovery.ico").read_bytes()
+          assert ico_root == ico_gui, "assets/bloodcovery.ico and gui/assets/bloodcovery.ico differ"
+          png_frames = ico_root.count(b"\x89PNG\r\n\x1a\n")
+          assert png_frames == 7, f"expected 7 PNG frames in ICO, got {png_frames}"
+          print(f"OK bloodcovery.ico: {png_frames} PNG frames (root & gui match)")
+
+          bad_patterns = [
+              re.compile(r"/root/"),
+              re.compile(r"\bdietpi\b", re.IGNORECASE),
+              re.compile(r"\b192\.168\."),
+              re.compile(r"\bgh[op]_[A-Za-z0-9]{20,}\b"),
+              re.compile(r"BEGIN [A-Z0-9 ]+ KEY"),
+          ]
+          for folder in ("core", "cli", "gui"):
+              for bf in sorted((root / folder).rglob("*.blood")):
+                  text = bf.read_text(encoding="utf-8")
+                  for pat in bad_patterns:
+                      assert not pat.search(text), f"forbidden pattern {pat.pattern!r} in {bf}"
+          print("OK source sanitization invariants")
+          PY
+
+  test-and-build-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: |
+          mkdir -p /tmp/blood-dl /tmp/blood-dist
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
+          cd /tmp/blood-dl
+          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
+          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          test -n "${BLOOD_BIN}"
+          echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
+          "${BLOOD_BIN}" --version
+
+      - name: Check, lint, and run all tests
+        env:
+          BLOOD_CPU: "x86-64"
+        run: |
+          blood check
+          blood lint
+          blood test --all-reaching
+
+      - name: Build release Linux x64 CLI
+        env:
+          BLOOD_CPU: "x86-64"
+        run: |
+          mkdir -p dist
+          blood build bloodcovery.main --release -o dist/bloodcovery-linux-x64
+          ./dist/bloodcovery-linux-x64 --help

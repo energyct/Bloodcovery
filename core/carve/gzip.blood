@@ -1,0 +1,122 @@
+/// GZIP carving: validates header and verifies DEFLATE + CRC-32 + ISIZE via `std.compress.gzip.Decoder`.
+namespace bloodcovery.core.gzip
+
+/// `1F 8B 08` with reserved flag bits cleared.
+pub fn matches(d: [u8], at: u64) -> bool {
+    if at > d.len() || d.len() - at < 18 {
+        return false
+    }
+    d[at] == 0x1Fu8 && d[at + 1] == 0x8Bu8 && d[at + 2] == 0x08u8 && (d[at + 3] & 0xE0u8) == 0u8
+}
+
+priv fn drain_output(mut dec: std.compress.gzip.Decoder, d: [u8], mut out: Vec<u8>, max_total: u64, mut total_out: u64) -> Result<bool, std.compress.gzip.Error> {
+    let empty = d[0..0]
+    loop {
+        if dec.members() >= 1 {
+            break .Ok(true)
+        }
+        out.clear()
+        let res = try dec.push_bounded(empty, 65536, mut out)
+        match res {
+            .Ok((_, produced)) => {
+                if total_out > max_total - produced {
+                    return .Err(.OutputTooLarge)
+                }
+                total_out += produced
+                if dec.members() >= 1 {
+                    break .Ok(true)
+                }
+                if produced == 0 {
+                    break .Ok(false)
+                }
+            },
+            .Err(e) => break .Err(e),
+        }
+    }
+}
+
+priv fn finish_member(mut dec: std.compress.gzip.Decoder, mut out: Vec<u8>, pos: u64) -> bloodcovery.core.carve.Measure {
+    out.clear()
+    match try dec.finish(mut out) {
+        .Ok(_) => .Complete { len: pos },
+        .Err(_) => .Invalid,
+    }
+}
+
+priv fn step_one_byte(d: [u8], start_pos: u64, mut dec: std.compress.gzip.Decoder, mut out: Vec<u8>, max_total: u64, mut total_out: u64) -> bloodcovery.core.carve.Measure {
+    let pos = start_pos
+    while pos < d.len() {
+        out.clear()
+        let res = try dec.push_bounded(d[pos..pos + 1], 65536, mut out)
+        match res {
+            .Ok((_, produced)) => {
+                if total_out > max_total - produced {
+                    return .Invalid
+                }
+                total_out += produced
+                pos += 1
+                if dec.members() >= 1 {
+                    return finish_member(mut dec, mut out, pos)
+                }
+                let drained = drain_output(mut dec, d, mut out, max_total, mut total_out)
+                match drained {
+                    .Ok(true) => return finish_member(mut dec, mut out, pos),
+                    .Ok(false) => (),
+                    .Err(_) => return .Invalid,
+                }
+            },
+            .Err(_) => return .Invalid,
+        }
+    }
+    .NeedMore
+}
+
+/// Finds the exact end of the first complete gzip member at `d[0]`.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    let max_out = bloodcovery.core.carve.Kind.Gzip.max_size()
+    let dec = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out })
+    let out = Vec.with_capacity<u8>(4096)
+    let total_out: u64 = 0
+    let pos: u64 = 0
+    let step: u64 = 64
+    while pos < d.len() {
+        let end = std.num.min(pos + step, d.len())
+        let snap = dec.clone()
+        let snap_total = total_out
+        out.clear()
+        let res = try dec.push_bounded(d[pos..end], 65536, mut out)
+        match res {
+            .Ok((_, produced)) => {
+                if total_out > max_out - produced {
+                    return .Invalid
+                }
+                total_out += produced
+                if dec.members() >= 1 {
+                    return step_one_byte(d, pos, mut snap, mut out, max_out, mut snap_total)
+                }
+                let drained = drain_output(mut dec, d, mut out, max_out, mut total_out)
+                match drained {
+                    .Ok(true) => {
+                        return step_one_byte(d, pos, mut snap, mut out, max_out, mut snap_total)
+                    },
+                    .Ok(false) => pos = end,
+                    .Err(.BadMagic) => {
+                        return step_one_byte(d, pos, mut snap, mut out, max_out, mut snap_total)
+                    },
+                    .Err(_) => return .Invalid,
+                }
+            },
+            .Err(.BadMagic) => {
+                if end - pos > 1 {
+                    return step_one_byte(d, pos, mut snap, mut out, max_out, mut snap_total)
+                }
+                return .Invalid
+            },
+            .Err(_) => return .Invalid,
+        }
+    }
+    .NeedMore
+}

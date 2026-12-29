@@ -1,0 +1,191 @@
+/// Partition table inspection (GPT with CRC-32 check, MBR) and filesystem detection.
+namespace bloodcovery.core.fs
+
+/// Filesystem formats recognized for deleted-file recovery.
+@derive(Copy, Eq, Show)
+pub enum FsKind {
+    Ntfs,
+    Fat32,
+    Ext4,
+    Unknown,
+}
+
+/// Canonical lowercase filesystem name.
+pub fn FsKind.name(k: FsKind) -> str {
+    match k {
+        .Ntfs => "ntfs",
+        .Fat32 => "fat32",
+        .Ext4 => "ext4",
+        .Unknown => "unknown",
+    }
+}
+
+/// One discovered disk volume/partition.
+@derive(std.Json)
+pub struct Volume {
+    pub index: u64,
+    pub scheme: str,
+    pub fs_kind: str,
+    pub offset: u64,
+    pub size: u64,
+    pub label: str,
+}
+
+priv fn all_zero(d: [u8]) -> bool {
+    for b in d {
+        if b != 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Detects NTFS, FAT32, or ext4 starting at byte offset `offset` on `RawDisk`.
+pub fn detect_fs_at(offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> (FsKind, str) needs { bloodcovery.core.source.RawDisk } {
+    let boot = read_bytes(offset, 512, cfg, mut bad)
+    if boot.len() >= 512 {
+        let sig_ok = boot[510] == 0x55u8 && boot[511] == 0xAAu8
+        if sig_ok && boot.view_of()[3..11] == b"NTFS    " {
+            return (.Ntfs, "")
+        }
+        if sig_ok && boot.view_of()[82..90] == b"FAT32   " {
+            let lbl = decode_cstr_lossy(boot.view_of()[71..82]).trim()
+            return (.Fat32, lbl)
+        }
+    }
+    let sb = read_bytes(offset + 1024, 1024, cfg, mut bad)
+    if sb.len() >= 1024 {
+        let magic = bloodcovery.core.carve.le16(sb.view_of(), 56)
+        if magic == 0xEF53 {
+            let lbl = decode_cstr_lossy(sb.view_of()[120..136]).trim()
+            return (.Ext4, lbl)
+        }
+    }
+    (.Unknown, "")
+}
+
+/// Parses a GPT partition table at LBA 1 (`offset = sector_size`). Validates header CRC-32.
+pub fn parse_gpt(cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<Volume> needs { bloodcovery.core.source.RawDisk } {
+    let sec = if cfg.sector == 0 { 512 } else { cfg.sector }
+    let hdr = read_bytes(sec, 512, cfg, mut bad)
+    if hdr.len() < 92 {
+        return []
+    }
+    if hdr.view_of()[0..8] != b"EFI PART" {
+        return []
+    }
+    let hdr_size = bloodcovery.core.carve.le32(hdr.view_of(), 12)
+    if hdr_size < 92 || hdr_size > 512 {
+        return []
+    }
+    let stored_crc = bloodcovery.core.carve.le32(hdr.view_of(), 16).to_u32()
+    let crc_buf = hdr.view_of()[0..hdr_size].to_vec()
+    crc_buf[16] = 0u8
+    crc_buf[17] = 0u8
+    crc_buf[18] = 0u8
+    crc_buf[19] = 0u8
+    if std.hash.crc32(crc_buf.view_of()) != stored_crc {
+        return []
+    }
+    let entry_lba = bloodcovery.core.carve.le64(hdr.view_of(), 72)
+    let num_entries = bloodcovery.core.carve.le32(hdr.view_of(), 80)
+    let entry_size = bloodcovery.core.carve.le32(hdr.view_of(), 84)
+    if entry_size < 128 || entry_size > 4096 || num_entries == 0 || num_entries > 4096 {
+        return []
+    }
+    let table_len = num_entries * entry_size
+    if entry_lba > std.u64.MAX / sec {
+        return []
+    }
+    let table = read_bytes(entry_lba * sec, table_len, cfg, mut bad)
+    let vols: Vec<Volume> = []
+    for i in 0..num_entries {
+        let base = i * entry_size
+        if base + entry_size > table.len() {
+            break
+        }
+        let type_guid = table.view_of()[base..base + 16]
+        if all_zero(type_guid) {
+            continue
+        }
+        let first_lba = bloodcovery.core.carve.le64(table.view_of(), base + 32)
+        let last_lba = bloodcovery.core.carve.le64(table.view_of(), base + 40)
+        if last_lba < first_lba || first_lba > std.u64.MAX / sec {
+            continue
+        }
+        let off = first_lba * sec
+        let sectors = last_lba - first_lba + 1
+        let sz = if sectors > std.u64.MAX / sec { 0 } else { sectors * sec }
+        let gpt_name = decode_utf16le(table.view_of()[base + 56..base + 128], true).trim()
+        let (fs_kind, fs_lbl) = detect_fs_at(off, cfg, mut bad)
+        let label = if !gpt_name.is_empty() { gpt_name } else { fs_lbl }
+        vols.push(Volume {
+            index: vols.len(),
+            scheme: "gpt",
+            fs_kind: fs_kind.name(),
+            offset: off,
+            size: sz,
+            label,
+        })
+    }
+    vols
+}
+
+/// Parses primary entries from an MBR at LBA 0, skipping protective GPT (`0xEE`) entries.
+pub fn parse_mbr(cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<Volume> needs { bloodcovery.core.source.RawDisk } {
+    let sec = if cfg.sector == 0 { 512 } else { cfg.sector }
+    let mbr = read_bytes(0, 512, cfg, mut bad)
+    if mbr.len() < 512 || mbr[510] != 0x55u8 || mbr[511] != 0xAAu8 {
+        return []
+    }
+    let vols: Vec<Volume> = []
+    for i in 0..4 {
+        let base = 446 + i * 16
+        let ptype = mbr[base + 4]
+        if ptype == 0u8 || ptype == 0xEEu8 {
+            continue
+        }
+        let start_lba = bloodcovery.core.carve.le32(mbr.view_of(), base + 8)
+        let num_sectors = bloodcovery.core.carve.le32(mbr.view_of(), base + 12)
+        if num_sectors == 0 || start_lba > std.u64.MAX / sec || num_sectors > std.u64.MAX / sec {
+            continue
+        }
+        let off = start_lba * sec
+        let sz = num_sectors * sec
+        let (fs_kind, lbl) = detect_fs_at(off, cfg, mut bad)
+        vols.push(Volume {
+            index: vols.len(),
+            scheme: "mbr",
+            fs_kind: fs_kind.name(),
+            offset: off,
+            size: sz,
+            label: lbl,
+        })
+    }
+    vols
+}
+
+/// Inspects `RawDisk` for GPT partitions, MBR partitions, or a bare filesystem at offset 0.
+pub fn inspect_volumes(cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<Volume> needs { bloodcovery.core.source.RawDisk } {
+    let gpt = parse_gpt(cfg, mut bad)
+    if !gpt.is_empty() {
+        return gpt
+    }
+    let mbr = parse_mbr(cfg, mut bad)
+    if !mbr.is_empty() {
+        return mbr
+    }
+    let (kind, lbl) = detect_fs_at(0, cfg, mut bad)
+    if !(kind is .Unknown) {
+        let disk_sz = bloodcovery.core.source.RawDisk.size() ?? 0
+        return [Volume {
+            index: 0,
+            scheme: "raw",
+            fs_kind: kind.name(),
+            offset: 0,
+            size: disk_sz,
+            label: lbl,
+        }]
+    }
+    []
+}

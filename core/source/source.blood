@@ -1,0 +1,285 @@
+/// Fault-tolerant, strictly read-only block I/O abstraction and bad-sector tracking.
+namespace bloodcovery.core.source
+
+/// One contiguous unreadable byte range recorded during imaging or scanning.
+@derive(Copy, Eq, Show, std.Json)
+pub struct BadRange {
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Compact map of bad sectors/ranges encountered on a damaged disk.
+pub struct BadMap {
+    pub ranges: Vec<BadRange>,
+    pub total_bad_bytes: u64,
+}
+
+/// Creates an empty bad-range map.
+pub fn BadMap.new() -> BadMap {
+    BadMap { ranges: [], total_bad_bytes: 0 }
+}
+
+/// Records an unreadable range `[offset, offset + len)`, merging adjacent or overlapping entries.
+pub fn BadMap.record(mut m: BadMap, offset: u64, len: u64) {
+    if len == 0 {
+        return
+    }
+    let end = if offset > std.u64.MAX - len { std.u64.MAX } else { offset + len }
+    let merged: Vec<BadRange> = []
+    let lo = offset
+    let hi = end
+    let inserted = false
+    for r in m.ranges {
+        let r_end = if r.offset > std.u64.MAX - r.len { std.u64.MAX } else { r.offset + r.len }
+        if r_end < lo {
+            merged.push(r)
+        } else if r.offset > hi {
+            if !inserted {
+                merged.push(BadRange { offset: lo, len: hi - lo })
+                inserted = true
+            }
+            merged.push(r)
+        } else {
+            if r.offset < lo {
+                lo = r.offset
+            }
+            if r_end > hi {
+                hi = r_end
+            }
+        }
+    }
+    if !inserted {
+        merged.push(BadRange { offset: lo, len: hi - lo })
+    }
+    let total: u64 = 0
+    for r in merged {
+        total += r.len
+    }
+    m.ranges = move merged
+    m.total_bad_bytes = total
+}
+
+/// Retry and granularity settings for resilient reads.
+@derive(Copy, Eq, Show)
+pub struct ReadConfig {
+    pub sector: u64 = 512,
+    pub retries: u64 = 2,
+}
+
+/// Safety refusal when an output path could overwrite or touch the scanned source.
+@derive(Show)
+pub struct SafetyError {
+    pub message: str,
+}
+
+/// Read-only block source service. Exposes no write operations so callers cannot mutate the disk.
+pub service RawDisk {
+    fn size() -> u64 fails { std.sys.IoError }
+    fn read_at(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+}
+
+/// Production layer backed by an already-opened read-only `std.os.Fd`.
+pub layer RawDisk.File(fd: view std.os.Fd, known_size: u64): RawDisk needs { std.sys.Fs } {
+    fn size() -> u64 {
+        known_size
+    }
+
+    fn read_at(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+}
+
+priv fn probe_readable(fd: std.os.Fd, at: u64, mut scratch: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    scratch.clear()
+    let res = try std.sys.Fs.read_at(fd, at, 512, mut scratch)
+    match res {
+        .Ok(got) => got > 0,
+        .Err(_) => false,
+    }
+}
+
+/// Determines the readable byte length of an image file or raw block device.
+/// Falls back to exponential probing + binary search when `fstat` returns 0 (raw devices).
+pub fn detect_size(fd: std.os.Fd, size_override: Option<u64>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if size_override is .Some(s) {
+        if s > 0 {
+            return s
+        }
+    }
+    let st_size = std.sys.Fs.size(fd)?
+    if st_size > 0 {
+        return st_size
+    }
+    // Maximum probe ceiling: 64 TiB.
+    let max_probe: u64 = 70368744177664
+    let scratch = std.bytes.Bytes.with_capacity(512)
+    if !probe_readable(fd, 0, mut scratch) {
+        return 0
+    }
+    let lo: u64 = 0
+    let hi: u64 = 512
+    while hi < max_probe && probe_readable(fd, hi, mut scratch) {
+        lo = hi
+        if hi > max_probe / 2 {
+            hi = max_probe
+        } else {
+            hi = hi * 2
+        }
+    }
+    // Binary search on 512-byte sectors in `(lo, hi]`.
+    let low_sec = lo / 512
+    let high_sec = hi / 512
+    while low_sec + 1 < high_sec {
+        let mid_sec = low_sec + (high_sec - low_sec) / 2
+        if probe_readable(fd, mid_sec * 512, mut scratch) {
+            low_sec = mid_sec
+        } else {
+            high_sec = mid_sec
+        }
+    }
+    let last_at = low_sec * 512
+    scratch.clear()
+    let tail = try std.sys.Fs.read_at(fd, last_at, 512, mut scratch)
+    match tail {
+        .Ok(n) => last_at + n,
+        .Err(_) => last_at,
+    }
+}
+
+priv fn push_zeros(mut dst: std.bytes.Bytes, count: u64) {
+    let cur = dst.len()
+    dst.resize(cur + count, 0u8)
+}
+
+priv fn read_single_sector(at: u64, want: u64, retries: u64, mut dst: std.bytes.Bytes, mut bad: BadMap) -> u64 needs { RawDisk } {
+    let attempts = retries + 1
+    let start_len = dst.len()
+    loop (i: u64 = 0) {
+        let res = try RawDisk.read_at(at, want, mut dst)
+        match res {
+            .Ok(got) => {
+                if got < want {
+                    push_zeros(mut dst, want - got)
+                    bad.record(at + got, want - got)
+                }
+                break want
+            },
+            .Err(_) => {
+                // Ensure partial error state never leaks bytes.
+                if dst.len() > start_len {
+                    dst.truncate(start_len)
+                }
+                if i + 1 >= attempts {
+                    push_zeros(mut dst, want)
+                    bad.record(at, want)
+                    break want
+                }
+                continue(i + 1)
+            },
+        }
+    }
+}
+
+priv fn read_range_resilient(at: u64, want: u64, cfg: ReadConfig, mut dst: std.bytes.Bytes, mut bad: BadMap) -> u64 needs { RawDisk } {
+    if want == 0 {
+        return 0
+    }
+    let sec = if cfg.sector == 0 { 512 } else { cfg.sector }
+    let start_len = dst.len()
+    let fast = try RawDisk.read_at(at, want, mut dst)
+    match fast {
+        .Ok(got) => {
+            if got == want {
+                return got
+            }
+            if got < want {
+                push_zeros(mut dst, want - got)
+                bad.record(at + got, want - got)
+                return want
+            }
+            got
+        },
+        .Err(_) => {
+            if dst.len() > start_len {
+                dst.truncate(start_len)
+            }
+            if want <= sec {
+                return read_single_sector(at, want, cfg.retries, mut dst, mut bad)
+            }
+            let half = ((want / 2) / sec) * sec
+            let mid = if half == 0 { sec } else { half }
+            let n1 = read_range_resilient(at, mid, cfg, mut dst, mut bad)
+            let n2 = read_range_resilient(at + mid, want - mid, cfg, mut dst, mut bad)
+            n1 + n2
+        },
+    }
+}
+
+/// Reads up to `len` bytes from `at`, appending them into `dst`.
+/// Unreadable regions are subdivided down to `cfg.sector`, retried up to `cfg.retries` times,
+/// zero-filled in `dst` to preserve exact offsets, and recorded in `bad`.
+pub fn read_resilient(at: u64, len: u64, cfg: ReadConfig, mut dst: std.bytes.Bytes, mut bad: BadMap) -> u64 needs { RawDisk } {
+    let size_res = try RawDisk.size()
+    let disk_size = match size_res {
+        .Ok(s) => s,
+        .Err(_) => return 0,
+    }
+    if at >= disk_size || len == 0 {
+        return 0
+    }
+    let avail = disk_size - at
+    let want = std.num.min(len, avail)
+    read_range_resilient(at, want, cfg, mut dst, mut bad)
+}
+
+priv fn norm_slash_lower(s: str) -> str {
+    let out = ""
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b == 0x5Cu8 {
+            out.push_byte(0x2Fu8)
+        } else if b >= 0x41u8 && b <= 0x5Au8 {
+            out.push_byte(b + 32u8)
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+priv fn windows_drive_letter(p: str) -> Option<u8> {
+    let bs: [u8] = p
+    // Matches `//./x:` or `x:` after slash normalization and lowercasing.
+    if bs.len() >= 6 && bs[0] == 0x2Fu8 && bs[1] == 0x2Fu8 && bs[2] == 0x2Eu8 && bs[3] == 0x2Fu8 && bs[5] == 0x3Au8 {
+        return .Some(bs[4])
+    }
+    if bs.len() >= 2 && bs[1] == 0x3Au8 && bs[0] >= 0x61u8 && bs[0] <= 0x7Au8 {
+        return .Some(bs[0])
+    }
+    .None
+}
+
+/// Refuses output paths that point at or reside inside the source path or Windows drive.
+pub fn check_safe_output(src: str, out_dir: str) fails { SafetyError } {
+    let s = norm_slash_lower(src).trim()
+    let o = norm_slash_lower(out_dir).trim()
+    if s.is_empty() || o.is_empty() {
+        return
+    }
+    if s == o {
+        fail SafetyError { message: "output path '$out_dir' must not equal source '$src'" }
+    }
+    if o.starts_with(s) {
+        let s_len = s.len()
+        if s.ends_with("/") || (o.len() > s_len && o.byte(s_len) == 0x2Fu8) {
+            fail SafetyError { message: "output path '$out_dir' must not lie inside source '$src'" }
+        }
+    }
+    match (windows_drive_letter(s), windows_drive_letter(o)) {
+        (.Some(d1), .Some(d2)) if d1 == d2 => {
+            fail SafetyError { message: "output path '$out_dir' is on the same drive as source '$src'" }
+        },
+        _ => (),
+    }
+}

@@ -1,0 +1,155 @@
+/// ZIP / OOXML / ODF / APK / JAR carving: walks local headers, central directory, and EOCD.
+namespace bloodcovery.core.zip
+
+priv fn is_valid_method(m: u64) -> bool {
+    m == 0 || m == 8 || m == 9 || m == 12 || m == 14 || m == 93 || m == 99
+}
+
+priv fn sig_eq(d: [u8], at: u64, b0: u8, b1: u8, b2: u8, b3: u8) -> bool {
+    at <= d.len() && d.len() - at >= 4 && d[at] == b0 && d[at + 1] == b1 && d[at + 2] == b2 && d[at + 3] == b3
+}
+
+/// Local file header signature `PK\x03\x04` with plausible version and compression method.
+pub fn matches(d: [u8], at: u64) -> bool {
+    if at > d.len() || d.len() - at < 30 {
+        return false
+    }
+    if !sig_eq(d, at, 0x50u8, 0x4Bu8, 0x03u8, 0x04u8) {
+        return false
+    }
+    let ver = bloodcovery.core.carve.le16(d, at + 4)
+    let method = bloodcovery.core.carve.le16(d, at + 8)
+    let name_len = bloodcovery.core.carve.le16(d, at + 26)
+    ver <= 63 && is_valid_method(method) && name_len > 0 && name_len <= 1024
+}
+
+priv fn classify_name(name: [u8], cur: bloodcovery.core.carve.SubKind) -> bloodcovery.core.carve.SubKind {
+    if name == b"word/document.xml" {
+        return .Docx
+    }
+    if name == b"xl/workbook.xml" {
+        return .Xlsx
+    }
+    if name == b"ppt/presentation.xml" {
+        return .Pptx
+    }
+    if name == b"AndroidManifest.xml" {
+        return .Apk
+    }
+    if cur is .Default && name == b"mimetype" {
+        return .Odt
+    }
+    if cur is .Default && name == b"META-INF/MANIFEST.MF" {
+        return .Jar
+    }
+    cur
+}
+
+/// Scans forward past a data-descriptor-flagged local entry to the next PK header.
+priv fn skip_data_descriptor(d: [u8], from: u64) -> Option<u64> {
+    loop (i: u64 = from) {
+        let p = d.find_byte(std.num.min(i, d.len()), d.len(), 0x50u8)
+        if p >= d.len() || d.len() - p < 4 {
+            break .None
+        }
+        if d[p + 1] == 0x4Bu8 {
+            let b2 = d[p + 2]
+            let b3 = d[p + 3]
+            if b2 == 0x07u8 && b3 == 0x08u8 {
+                if d.len() - p < 16 {
+                    break .None
+                }
+                break .Some(p + 16)
+            }
+            if (b2 == 0x03u8 && b3 == 0x04u8) || (b2 == 0x01u8 && b3 == 0x02u8) {
+                break .Some(p)
+            }
+        }
+        continue(p + 1)
+    }
+}
+
+priv fn walk_central_dir(d: [u8], start: u64, init_sub: bloodcovery.core.carve.SubKind) -> bloodcovery.core.carve.Measure {
+    loop (i: u64 = start, sub: bloodcovery.core.carve.SubKind = init_sub, count: u64 = 0) {
+        if i >= d.len() || d.len() - i < 4 {
+            break .NeedMore
+        }
+        if sig_eq(d, i, 0x50u8, 0x4Bu8, 0x01u8, 0x02u8) {
+            if d.len() - i < 46 {
+                break .NeedMore
+            }
+            let name_len = bloodcovery.core.carve.le16(d, i + 28)
+            let extra_len = bloodcovery.core.carve.le16(d, i + 30)
+            let comment_len = bloodcovery.core.carve.le16(d, i + 32)
+            let header = 46 + name_len
+            if d.len() - i < header + extra_len + comment_len {
+                break .NeedMore
+            }
+            let next_sub = classify_name(d[i + 46..i + header], sub)
+            continue(i + header + extra_len + comment_len, next_sub, count + 1)
+        }
+        if sig_eq(d, i, 0x50u8, 0x4Bu8, 0x05u8, 0x06u8) {
+            if count == 0 {
+                break .Invalid
+            }
+            if d.len() - i < 22 {
+                break .NeedMore
+            }
+            let comment_len = bloodcovery.core.carve.le16(d, i + 20)
+            let total = i + 22 + comment_len
+            if total > d.len() {
+                break .NeedMore
+            }
+            break .Complete { len: total, sub }
+        }
+        break .Invalid
+    }
+}
+
+/// Length and refined container sub-format of the ZIP starting at `d[0]`.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    loop (i: u64 = 0, sub: bloodcovery.core.carve.SubKind = .Default) {
+        if i >= d.len() || d.len() - i < 4 {
+            break .NeedMore
+        }
+        if sig_eq(d, i, 0x50u8, 0x4Bu8, 0x01u8, 0x02u8) {
+            break walk_central_dir(d, i, sub)
+        }
+        if !sig_eq(d, i, 0x50u8, 0x4Bu8, 0x03u8, 0x04u8) {
+            break .Invalid
+        }
+        if d.len() - i < 30 {
+            break .NeedMore
+        }
+        let flags = bloodcovery.core.carve.le16(d, i + 6)
+        let comp_size = bloodcovery.core.carve.le32(d, i + 18)
+        let name_len = bloodcovery.core.carve.le16(d, i + 26)
+        let extra_len = bloodcovery.core.carve.le16(d, i + 28)
+        let meta_end = 30 + name_len + extra_len
+        if d.len() - i < meta_end {
+            break .NeedMore
+        }
+        let next_sub = classify_name(d[i + 30..i + 30 + name_len], sub)
+        if comp_size > 0 && d.len() - i - meta_end < comp_size {
+            break .NeedMore
+        }
+        let data_end = i + meta_end + comp_size
+        if (flags & 0x08u64) != 0 && comp_size == 0 {
+            if skip_data_descriptor(d, data_end) is .Some(p) {
+                continue(p, next_sub)
+            }
+            break .NeedMore
+        }
+        // Optional trailing data descriptor after known compressed size.
+        if (flags & 0x08u64) != 0 && sig_eq(d, data_end, 0x50u8, 0x4Bu8, 0x07u8, 0x08u8) {
+            if d.len() - data_end < 16 {
+                break .NeedMore
+            }
+            continue(data_end + 16, next_sub)
+        }
+        continue(data_end, next_sub)
+    }
+}

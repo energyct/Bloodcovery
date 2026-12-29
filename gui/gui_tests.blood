@@ -1,0 +1,269 @@
+namespace bloodcovery.gui
+
+priv fn sample_png() -> Vec<u8> {
+    let v: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let ihdr: Vec<u8> = [0x49u8, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]
+    v.push_u32_be(13u32)
+    v.push_bytes(ihdr)
+    v.push_u32_be(std.hash.crc32(ihdr))
+    let iend: Vec<u8> = [0x49u8, 0x45, 0x4E, 0x44]
+    v.push_u32_be(0u32)
+    v.push_bytes(iend)
+    v.push_u32_be(std.hash.crc32(iend))
+    v
+}
+
+priv fn make_mbr_fat32_with_png() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let img = Vec.filled(64 * 512, 0u8)
+    // MBR entry 0: FAT32 LBA at LBA 8 (offset 4096).
+    img[446 + 4] = 0x0Cu8
+    img.put_u32_le(446 + 8, 8u32)
+    img.put_u32_le(446 + 12, 56u32)
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+    let v: u64 = 4096
+    img.put_u16_le(v + 11, 512u16)
+    img[v + 13] = 1u8
+    img.put_u16_le(v + 14, 1u16)
+    img[v + 16] = 1u8
+    img.put_u32_le(v + 36, 1u32)
+    img.put_u32_le(v + 44, 2u32)
+    let fs_sig = b"FAT32   "
+    for i in 0..8 {
+        img[v + 82 + i] = fs_sig[i]
+    }
+    img[v + 510] = 0x55u8
+    img[v + 511] = 0xAAu8
+    img.put_u32_le(v + 512 + 8, 0x0FFFFFFFu32)
+    let secret = b"GUI_FAT32_RECOVERED"
+    img[v + 1024] = 0xE5u8
+    let nm = b"OTE    TXT"
+    for i in 0..10 {
+        img[v + 1024 + 1 + i] = nm[i]
+    }
+    img[v + 1024 + 11] = 0x20u8
+    img.put_u16_le(v + 1024 + 26, 3u16)
+    img.put_u32_le(v + 1024 + 28, secret.len().to_u32())
+    for i in 0..secret.len() {
+        img[v + 1536 + i] = secret[i]
+    }
+    let png = sample_png()
+    for i in 0..png.len() {
+        img[20 * 512 + i] = png[i]
+    }
+    (img, secret.to_vec(), png)
+}
+
+priv fn populated_state(tab: NavTab) -> AppState {
+    let s = initial_state()
+    s.tab = tab
+    s.detected_drives = [
+        r"\\.\PhysicalDrive0",
+        r"\\.\PhysicalDrive1",
+        r"\\.\PhysicalDrive2",
+        r"\\.\D:",
+        r"\\.\E:",
+        r"\\.\F:",
+    ]
+    s.source_field.set(r"\\.\E:")
+    s.output_field.set(r"F:\recupero")
+    s.image_dest_field.set(r"F:\disco.img")
+    s.source_size_bytes = 1073741824
+    s.inspected_once = true
+    s.volumes = [
+        bloodcovery.core.fs.Volume { index: 0, scheme: "gpt", fs_kind: "ntfs", offset: 1048576, size: 536870912, label: "Sistema" },
+        bloodcovery.core.fs.Volume { index: 1, scheme: "gpt", fs_kind: "ext4", offset: 537919488, size: 535822336, label: "Dati" },
+    ]
+    s.results = [
+        bloodcovery.core.report.ReportEntry {
+            method: "ntfs",
+            name: "foto.jpg",
+            path: "Immagini/foto.jpg",
+            kind: "ntfs",
+            offset: 2048,
+            len: 4096,
+            sha256: "0123456789abcdef0123456789abcdef",
+            confidence: "high",
+            status: "recovered",
+            mtime_unix: 1700000000,
+        },
+        bloodcovery.core.report.ReportEntry {
+            method: "carve",
+            name: "f20.png",
+            path: "f20.png",
+            kind: "png",
+            offset: 10240,
+            len: 67,
+            sha256: "fedcba9876543210fedcba9876543210",
+            confidence: "high",
+            status: "recovered",
+            mtime_unix: 0,
+        },
+    ]
+    s.bad_sectors = [bloodcovery.core.source.BadRange { offset: 4096, len: 512 }]
+    s.bytes_scanned = 32768
+    s.last_output_dir = r"F:\recupero"
+    s.last_imaged_path = r"F:\disco.img"
+    set_banner(mut s, "ok", "Operazione completata correttamente.")
+    s
+}
+
+priv fn check_tab_lints(s: AppState, w: f32, h: f32) -> (u64, u64) {
+    let scene = ui.Scene.open<Msg>(1024, w, h)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+    let layout_findings = ui.lint_layout(scene, ui.LayoutLintConfig {
+        viewport: ui.Rect { x: 0.0, y: 0.0, w, h },
+        theme: ui.tokens.Theme.Light,
+    })
+    let contrast_findings: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(scene, ui.ContrastConfig {
+        theme: ui.tokens.Theme.Light,
+        min_text: 4.5,
+        min_ui: 3.0,
+    }, mut contrast_findings)
+    (layout_findings.len(), contrast_findings.len())
+}
+
+test "embedded 48x48 icon decodes with non-empty alpha channel" {
+    let rgba = decode_rgba_48()
+    assert rgba.len() == 9216
+    let opaque: u64 = 0
+    let i: u64 = 3
+    while i < rgba.len() {
+        if rgba[i] > 200u8 {
+            opaque += 1
+        }
+        i += 4
+    }
+    assert opaque > 500
+}
+
+test "all four tabs pass layout and WCAG light-theme contrast lint at 1180x760 and 940x620" {
+    let tabs: [NavTab; 4] = [.Source, .Recover, .Image, .Results]
+    for tab in tabs {
+        let s = populated_state(tab)
+        let (l1, c1) = check_tab_lints(s, 1180.0, 760.0)
+        assert l1 == 0
+        assert c1 == 0
+        let (l2, c2) = check_tab_lints(s, 940.0, 620.0)
+        assert l2 == 0
+        assert c2 == 0
+    }
+}
+
+test "safety warning and active progress bar pass layout and contrast lint" {
+    let s = populated_state(.Recover)
+    s.output_field.set(r"E:\stesso_disco")
+    s.job_kind = .Recovering
+    s.progress_phase = "Carving firme"
+    s.progress_done = 5120
+    s.progress_total = 10240
+    s.progress_files = 3
+    let (l, c) = check_tab_lints(s, 940.0, 620.0)
+    assert l == 0
+    assert c == 0
+}
+
+test "click-path: browse dialogs, busy guard, safety block, and stale job rejection" {
+    provide { ui.desktop.Host.Memory } {
+        let s = initial_state()
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([r"C:\src\disk.img"]))
+        let _ = handle_desktop_action(mut s, .BrowseSourceFile)
+        assert s.source_field.value == r"C:\src\disk.img"
+
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([r"C:\out"]))
+        let _ = handle_desktop_action(mut s, .BrowseOutputDir)
+        assert s.output_field.value == r"C:\out"
+
+        // Same-drive safety refusal blocks StartRecovery.
+        let r_blocked = handle_desktop_action(mut s, .StartRecovery)
+        assert r_blocked.is_none()
+        assert s.banner_tone == "danger"
+        assert s.job_kind is .None
+
+        // Switch destination to another drive -> recovery starts.
+        s.output_field.set(r"D:\out")
+        let r_ok = handle_desktop_action(mut s, .StartRecovery)
+        assert r_ok.is_some()
+        assert s.job_kind is .Recovering
+
+        // While busy, browse dialog and drive chip cannot mutate state.
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([r"Z:\ignored.img"]))
+        let _ = handle_desktop_action(mut s, .BrowseSourceFile)
+        assert s.source_field.value == r"C:\src\disk.img"
+        apply_pure(mut s, .PickDriveChip(r"\\.\PhysicalDrive2"))
+        assert s.source_field.value == r"C:\src\disk.img"
+
+        // Stale completion with mismatched gen must be ignored.
+        let applied = apply_worker_done(mut s, WorkerDone.Inspected {
+            gen: s.job_gen - 1,
+            size: 123,
+            volumes: [],
+            bad: [],
+            err: "",
+        })
+        assert !applied
+        assert s.job_kind is .Recovering
+    }
+}
+
+test "click-path: inspect, full recovery, filtering, reveal, clone, and use-cloned-image" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        let (img, secret, png) = make_mbr_fat32_with_png()
+        std.sys.Fs.write("disk.img", img)?
+        let s = initial_state()
+        s.source_field.set("disk.img")
+
+        // 1. Inspect populates MBR + FAT32 volume.
+        let req_i = handle_desktop_action(mut s, .StartInspect)
+        assert req_i is .Some(_)
+        let .Some(ri) = move req_i else { return }
+        let d_i = execute_job(ri, .None)
+        assert apply_worker_done(mut s, move d_i)
+        assert s.volumes.len() == 1
+        assert s.volumes[0].fs_kind == "fat32"
+        apply_pure(mut s, .SelectPartition(0))
+        assert s.selected_partition == 0
+
+        // 2. Full recovery (undelete + carve + JSON + DFXML).
+        s.output_field.set("out_gui")
+        let req_r = handle_desktop_action(mut s, .StartRecovery)
+        let .Some(rr) = move req_r else { assert false; return }
+        let d_r = execute_job(rr, .None)
+        assert apply_worker_done(mut s, move d_r)
+        assert s.tab is .Results
+        assert s.results.len() == 2
+        assert std.sys.Fs.read("out_gui/undeleted/_OTE.TXT")? == secret
+        assert std.sys.Fs.read("out_gui/carved/f20.png")? == png
+        assert std.sys.Fs.exists("out_gui/report.json")?
+        assert std.sys.Fs.exists("out_gui/report.dfxml")?
+
+        // 3. Filtering & search narrow results properly.
+        apply_pure(mut s, .SetResultFilter(.Undeleted))
+        assert filtered_indices(s).len() == 1
+        apply_pure(mut s, .SetResultFilter(.Carved))
+        assert filtered_indices(s).len() == 1
+        apply_pure(mut s, .SetResultFilter(.All))
+        s.search_field.set("f20")
+        assert filtered_indices(s).len() == 1
+
+        // 4. RevealPath forwards to ui.desktop.Host (requires absolute path).
+        let _ = handle_desktop_action(mut s, .RevealPath("/out_gui"))
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files().len() == 1
+
+        // 5. Two-pass image clone -> UseClonedImage resets inspection and moves to Recover.
+        s.image_dest_field.set("clone.img")
+        let req_img = handle_desktop_action(mut s, .StartImaging)
+        let .Some(rm) = move req_img else { assert false; return }
+        let d_m = execute_job(rm, .None)
+        assert apply_worker_done(mut s, move d_m)
+        assert s.last_imaged_path == "clone.img"
+        apply_pure(mut s, .UseClonedImage)
+        assert s.source_field.value == "clone.img"
+        assert s.selected_partition == -1
+        assert s.volumes.is_empty()
+        assert s.tab is .Recover
+    }
+}

@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a reproducible bug in Bloodcovery (never upload personal disk images or recovered data).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! **Never attach real disk images, raw `$MFT` dumps, or recovered personal files.**
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I confirmed output was directed to a different drive than the source.
+          required: true
+        - label: I removed any personal data, credentials, or real disk images from this report.
+          required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Platform / Surface
+      options:
+        - Windows 10/11 GUI (x86-64)
+        - Linux CLI (x86-64)
+        - Linux CLI (ARM64)
+        - Building from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Bloodcovery version
+      placeholder: e.g. v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: target_fs
+    attributes:
+      label: Filesystem or file format involved
+      placeholder: e.g. NTFS, FAT32, ext4, JPEG, PDF, raw image
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, command or UI steps, and expected vs. actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Sanitized logs or report excerpt (optional)
+      description: Paste any sanitized CLI output or JSON/DFXML snippet.
+      render: text

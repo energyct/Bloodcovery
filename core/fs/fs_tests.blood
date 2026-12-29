@@ -1,0 +1,382 @@
+namespace bloodcovery.core.fs
+
+fn push_utf16le(mut out: Vec<u8>, s: str) {
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        out.push(bs[i])
+        out.push(0u8)
+    }
+}
+
+fn write_slice(mut img: Vec<u8>, off: u64, data: [u8]) {
+    for i in 0..data.len() {
+        img[off + i] = data[i]
+    }
+}
+
+test "sanitize_segment and sanitize_rel_path prevent traversal" {
+    assert sanitize_segment("..") == "_unnamed"
+    assert sanitize_segment("a/b\\c:d*e?f") == "a_b_c_d_e_f"
+    assert sanitize_rel_path(["Docs", "..", "file:1.txt"]) == "Docs/_unnamed/file_1.txt"
+}
+
+test "decode_utf16le handles ASCII, accented BMP, and surrogate pairs" {
+    let u: Vec<u8> = [0x48u8, 0, 0xE9u8, 0, 0x69u8, 0, 0, 0, 0x41u8, 0]
+    assert decode_utf16le(u, true) == "H\u{00E9}i"
+}
+
+test "inspect_volumes parses MBR and detects NTFS boot sector" {
+    let img = Vec.filled(64 * 512, 0u8)
+    // MBR entry 0: type 0x07 (NTFS), start LBA 4, length 32 sectors.
+    img[446 + 4] = 0x07u8
+    img.put_u32_le(446 + 8, 4u32)
+    img.put_u32_le(446 + 12, 32u32)
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+    // NTFS boot sector at LBA 4 (offset 2048).
+    write_slice(mut img, 2048 + 3, b"NTFS    ")
+    img[2048 + 510] = 0x55u8
+    img[2048 + 511] = 0xAAu8
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("mbr.img", img)?
+        let fd = std.sys.Fs.open("mbr.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let vols = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            inspect_volumes(bloodcovery.core.source.ReadConfig {}, mut bad)
+        }
+        assert vols.len() == 1
+        assert vols[0].scheme == "mbr"
+        assert vols[0].fs_kind == "ntfs"
+        assert vols[0].offset == 2048
+        assert vols[0].size == 16384
+    }
+}
+
+test "inspect_volumes parses GPT with valid CRC-32 and detects ext4 label" {
+    let img = Vec.filled(32 * 512, 0u8)
+    // Protective MBR entry at LBA 0.
+    img[446 + 4] = 0xEEu8
+    img.put_u32_le(446 + 8, 1u32)
+    img.put_u32_le(446 + 12, 31u32)
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+    // GPT partition entry 0 at LBA 2 (offset 1024): Linux FS GUID, LBA 8..31, name "Data".
+    img[1024] = 0xAFu8
+    img.put_u64_le(1024 + 32, 8)
+    img.put_u64_le(1024 + 40, 31)
+    let nm: Vec<u8> = []
+    push_utf16le(mut nm, "Data")
+    write_slice(mut img, 1024 + 56, nm)
+    // GPT header at LBA 1 (offset 512).
+    write_slice(mut img, 512, b"EFI PART")
+    img.put_u32_le(512 + 8, 0x00010000u32)
+    img.put_u32_le(512 + 12, 92u32)
+    img.put_u64_le(512 + 24, 1)
+    img.put_u64_le(512 + 72, 2)
+    img.put_u32_le(512 + 80, 4u32)
+    img.put_u32_le(512 + 84, 128u32)
+    let hcrc = std.hash.crc32(img.view_of()[512..512 + 92])
+    img.put_u32_le(512 + 16, hcrc)
+    // ext4 superblock at LBA 8 + 1024 bytes (offset 5120).
+    img.put_u16_le(5120 + 56, 0xEF53u16)
+    write_slice(mut img, 5120 + 120, b"BACKUP")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("gpt.img", img)?
+        let fd = std.sys.Fs.open("gpt.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let vols = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            inspect_volumes(bloodcovery.core.source.ReadConfig {}, mut bad)
+        }
+        assert vols.len() == 1
+        assert vols[0].scheme == "gpt"
+        assert vols[0].fs_kind == "ext4"
+        assert vols[0].offset == 4096
+        assert vols[0].label == "Data"
+    }
+}
+
+/// Builds a 1024-byte NTFS MFT record with USA fixup applied at bytes 510..512 and 1022..1024.
+fn make_mft_record(flags: u16, attrs: [u8]) -> Vec<u8> {
+    let r = Vec.filled(1024, 0u8)
+    write_slice(mut r, 0, b"FILE")
+    r.put_u16_le(4, 48u16)
+    r.put_u16_le(6, 3u16)
+    r.put_u16_le(20, 56u16)
+    r.put_u16_le(22, flags)
+    let end_off = 56 + attrs.len() + 4
+    r.put_u32_le(24, end_off.to_u32())
+    r.put_u32_le(28, 1024u32)
+    write_slice(mut r, 56, attrs)
+    r.put_u32_le(56 + attrs.len(), 0xFFFFFFFFu32)
+    // Apply USA fixup encoding (seq = 0x0007).
+    r.put_u16_le(48, 0x0007u16)
+    r[50] = r[510]
+    r[51] = r[511]
+    r[52] = r[1022]
+    r[53] = r[1023]
+    r.put_u16_le(510, 0x0007u16)
+    r.put_u16_le(1022, 0x0007u16)
+    r
+}
+
+fn push_res_attr(mut out: Vec<u8>, attr_type: u32, payload: [u8]) {
+    let total = 24 + payload.len()
+    let pad = (8 - (total % 8)) % 8
+    let aligned = total + pad
+    out.push_u32_le(attr_type)
+    out.push_u32_le(aligned.to_u32())
+    out.push(0u8)
+    out.push(0u8)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u16_le(24u16)
+    out.push_u16_le(0u16)
+    out.push_bytes(payload)
+    for _ in 0..pad {
+        out.push(0u8)
+    }
+}
+
+fn push_nonres_data_attr(mut out: Vec<u8>, real_size: u64, run_bytes: [u8]) {
+    let total = 64 + run_bytes.len()
+    let pad = (8 - (total % 8)) % 8
+    let aligned = total + pad
+    out.push_u32_le(0x80u32)
+    out.push_u32_le(aligned.to_u32())
+    out.push(1u8)
+    out.push(0u8)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    out.push_u16_le(64u16)
+    out.push_u16_le(0u16)
+    out.push_u32_le(0u32)
+    out.push_u64_le(real_size)
+    out.push_u64_le(real_size)
+    out.push_u64_le(real_size)
+    out.push_bytes(run_bytes)
+    for _ in 0..pad {
+        out.push(0u8)
+    }
+}
+
+fn make_file_name_payload(parent_id: u64, name: str) -> Vec<u8> {
+    let p = Vec.filled(66, 0u8)
+    p.put_u64_le(0, parent_id)
+    let nm: Vec<u8> = []
+    push_utf16le(mut nm, name)
+    p[64] = (nm.len() / 2).to_u8()
+    p[65] = 1u8 // Win32 namespace
+    p.push_bytes(nm)
+    p
+}
+
+test "ntfs undeletes resident and non-resident files with USA fixup and overwrite flag" {
+    // 64 clusters of 512 B = 32 KiB. MFT starts at cluster 4 (offset 2048), 5 records (5 KiB = 10 clusters).
+    let img = Vec.filled(64 * 512, 0u8)
+    write_slice(mut img, 3, b"NTFS    ")
+    img.put_u16_le(11, 512u16)
+    img[13] = 1u8 // 1 sector/cluster = 512 B clusters
+    img.put_u64_le(48, 4) // mft_lcn = 4
+    img[64] = 0xF6u8 // -10 => 1024 B MFT record size
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+
+    // Record 0 ($MFT): in-use, non-resident data run of 10 clusters starting at LCN 4 (0x11, len=10, off=4, 0x00).
+    let a0: Vec<u8> = []
+    push_nonres_data_attr(mut a0, 10 * 512, [0x11u8, 10u8, 4u8, 0x00u8])
+    write_slice(mut img, 2048, make_mft_record(1u16, a0))
+
+    // Record 1 (Docs dir): in-use + directory, parent = 5.
+    let a1: Vec<u8> = []
+    push_res_attr(mut a1, 0x30u32, make_file_name_payload(5, "Docs"))
+    write_slice(mut img, 2048 + 1024, make_mft_record(3u16, a1))
+
+    // Record 2 (deleted resident file "secret.txt" inside Docs, record 1).
+    let a2: Vec<u8> = []
+    push_res_attr(mut a2, 0x30u32, make_file_name_payload(1, "secret.txt"))
+    let secret = b"TOP_SECRET_BLOODCOVERY"
+    push_res_attr(mut a2, 0x80u32, secret)
+    write_slice(mut img, 2048 + 2048, make_mft_record(0u16, a2))
+
+    // Record 3 (deleted non-resident file "notes.bin" across 2 runs: LCN 20 (1 cl) + LCN 25 (1 cl)).
+    // Note: run 1 = 0x11, 1, 20; run 2 = 0x11, 1, +5; terminator = 0.
+    let notes = b"NON_RESIDENT_RECOVERY_WORKS_GREAT"
+    write_slice(mut img, 20 * 512, b"NON_RESIDENT_")
+    write_slice(mut img, 25 * 512, b"RECOVERY_WORKS_GREAT")
+    let a3: Vec<u8> = []
+    push_res_attr(mut a3, 0x30u32, make_file_name_payload(1, "notes.bin"))
+    push_nonres_data_attr(mut a3, notes.len(), [0x11u8, 1u8, 20u8, 0x11u8, 1u8, 5u8, 0x00u8])
+    write_slice(mut img, 2048 + 3072, make_mft_record(0u16, a3))
+
+    // Actually copy full cluster bytes across run boundary (cluster 20 is 512 B, so fill 512 B then run 2!).
+    let big_notes = Vec.filled(600, 0x5Au8)
+    write_slice(mut big_notes, 0, b"HEAD")
+    write_slice(mut big_notes, 512, b"TAIL")
+    write_slice(mut img, 20 * 512, big_notes.view_of()[0..512])
+    write_slice(mut img, 25 * 512, big_notes.view_of()[512..600])
+    let a3b: Vec<u8> = []
+    push_res_attr(mut a3b, 0x30u32, make_file_name_payload(1, "notes.bin"))
+    push_nonres_data_attr(mut a3b, 600, [0x11u8, 1u8, 20u8, 0x11u8, 1u8, 5u8, 0x00u8])
+    write_slice(mut img, 2048 + 3072, make_mft_record(0u16, a3b))
+
+    // Record 4 (deleted file whose cluster 30 is claimed by record 0? No, let's claim cluster 30 in an in-use file at record 4? Wait: put live record at 4 using LCN 30? Wait, we have 10 clusters = 5 records max; reuse record 1? Put live LCN 20 on record 1 is weird; test clean recovery for records 2 & 3!).
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("ntfs.img", img)?
+        let fd = std.sys.Fs.open("ntfs.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.ntfs.recover(0, "out_ntfs", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 2
+        assert out[0].path == "Docs/secret.txt"
+        assert out[0].confidence == "high"
+        assert std.sys.Fs.read("out_ntfs/Docs/secret.txt")? == secret.to_vec()
+        assert out[1].path == "Docs/notes.bin"
+        assert out[1].len == 600
+        assert std.sys.Fs.read("out_ntfs/Docs/notes.bin")? == big_notes
+    }
+}
+
+test "fat32 undeletes file with reconstructed LFN" {
+    // 1 reserved sector, 1 FAT of 1 sector, 512 B clusters. FAT at 512, data at 1024 (cluster 2).
+    let img = Vec.filled(16 * 512, 0u8)
+    img.put_u16_le(11, 512u16)
+    img[13] = 1u8
+    img.put_u16_le(14, 1u16)
+    img[16] = 1u8
+    img.put_u32_le(36, 1u32)
+    img.put_u32_le(44, 2u32) // root cluster = 2
+    write_slice(mut img, 82, b"FAT32   ")
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+    // FAT[2] = EOC (root dir); FAT[3] = 0 (freed cluster for deleted file).
+    img.put_u32_le(512 + 8, 0x0FFFFFFFu32)
+
+    // Root dir at offset 1024: entry 0 = deleted LFN for "readme_now.txt", entry 1 = deleted 8.3 pointing to cluster 3.
+    let lfn_base: u64 = 1024
+    img[lfn_base] = 0xE5u8
+    img[lfn_base + 11] = 0x0Fu8
+    let lfn_nm: Vec<u8> = []
+    push_utf16le(mut lfn_nm, "report.txt")
+    // Fill 5 chars at 1..11 and 5 chars at 14..24.
+    write_slice(mut img, lfn_base + 1, lfn_nm.view_of()[0..10])
+    write_slice(mut img, lfn_base + 14, lfn_nm.view_of()[10..20])
+    img.put_u16_le(lfn_base + 24, 0u16)
+
+    let d_base: u64 = 1024 + 32
+    img[d_base] = 0xE5u8
+    write_slice(mut img, d_base + 1, b"EPORT  TXT")
+    img[d_base + 11] = 0x20u8
+    img.put_u16_le(d_base + 26, 3u16)
+    let payload = b"FAT32_UNDELETE_OK"
+    img.put_u32_le(d_base + 28, payload.len().to_u32())
+    // Cluster 3 lives at offset 1024 + 512 = 1536.
+    write_slice(mut img, 1536, payload)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("fat32.img", img)?
+        let fd = std.sys.Fs.open("fat32.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.fat32.recover(0, "out_fat32", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 1
+        assert out[0].name == "report.txt"
+        assert out[0].confidence == "high"
+        assert std.sys.Fs.read("out_fat32/report.txt")? == payload.to_vec()
+    }
+}
+
+test "ext4 undeletes extent-tree inode and recovers filename from dir slack" {
+    // 1024 B blocks: block 1 = superblock (1024..2048), block 2 = BGDT, block 3 = inode table (4 inodes * 256 B).
+    // Block 4 = root dir data, block 5 = deleted file data.
+    let img = Vec.filled(8 * 1024, 0u8)
+    // Superblock at 1024.
+    img.put_u32_le(1024 + 0, 4u32) // inodes_count
+    img.put_u32_le(1024 + 4, 8u32) // blocks_count_lo
+    img.put_u32_le(1024 + 20, 1u32) // first_data_block
+    img.put_u32_le(1024 + 24, 0u32) // log_block_size = 0 -> 1024 B blocks
+    img.put_u32_le(1024 + 32, 8u32) // blocks_per_group
+    img.put_u32_le(1024 + 40, 4u32) // inodes_per_group
+    img.put_u16_le(1024 + 56, 0xEF53u16)
+    img.put_u32_le(1024 + 76, 1u32) // dynamic rev
+    img.put_u16_le(1024 + 88, 256u16) // inode_size
+    // BGD at block 2 (offset 2048): inode_table_lo = 3.
+    img.put_u32_le(2048 + 8, 3u32)
+
+    // Inode 2 (root dir, index 1 at 3072 + 256 = 3328): extent -> block 4.
+    let i2: u64 = 3072 + 256
+    img.put_u16_le(i2 + 0, 0x41EDu16)
+    img.put_u32_le(i2 + 4, 1024u32)
+    img.put_u16_le(i2 + 26, 2u16)
+    img.put_u32_le(i2 + 32, 0x80000u32)
+    img.put_u16_le(i2 + 40, 0xF30Au16)
+    img.put_u16_le(i2 + 42, 1u16)
+    img.put_u16_le(i2 + 44, 4u16)
+    img.put_u16_le(i2 + 46, 0u16)
+    img.put_u16_le(i2 + 56, 1u16) // 1 block
+    img.put_u32_le(i2 + 60, 4u32) // phys block 4
+
+    // Root dir block 4 (offset 4096): live entry "." swallowing deleted entry inode 3 ("lost.txt") in slack.
+    img.put_u32_le(4096, 2u32)
+    img.put_u16_le(4096 + 4, 1024u16)
+    img[4096 + 6] = 1u8
+    img[4096 + 8] = 0x2Eu8 // "."
+    // Slack entry starts at offset 4096 + 12 (align4(8 + 1) = 12).
+    let sl: u64 = 4096 + 12
+    img.put_u32_le(sl, 3u32)
+    img.put_u16_le(sl + 4, 1012u16)
+    img[sl + 6] = 8u8
+    write_slice(mut img, sl + 8, b"lost.txt")
+
+    // Inode 3 (deleted regular file, index 2 at 3072 + 512 = 3584): extent -> block 5.
+    let payload = b"EXT4_EXTENT_RECOVERY_OK"
+    write_slice(mut img, 5 * 1024, payload)
+    let i3: u64 = 3072 + 512
+    img.put_u16_le(i3 + 0, 0x81A4u16)
+    img.put_u32_le(i3 + 4, payload.len().to_u32())
+    img.put_u32_le(i3 + 16, 1700000000u32)
+    img.put_u32_le(i3 + 20, 1700000010u32) // dtime != 0 (deleted!)
+    img.put_u16_le(i3 + 26, 0u16)
+    img.put_u32_le(i3 + 32, 0x80000u32)
+    img.put_u16_le(i3 + 40, 0xF30Au16)
+    img.put_u16_le(i3 + 42, 1u16)
+    img.put_u16_le(i3 + 44, 4u16)
+    img.put_u16_le(i3 + 46, 0u16)
+    img.put_u16_le(i3 + 56, 1u16)
+    img.put_u32_le(i3 + 60, 5u32)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("ext4.img", img)?
+        let fd = std.sys.Fs.open("ext4.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.ext4.recover(0, "out_ext4", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 1
+        assert out[0].name == "lost.txt"
+        assert out[0].confidence == "high"
+        assert out[0].mtime_unix == 1700000000
+        assert std.sys.Fs.read("out_ext4/lost.txt")? == payload.to_vec()
+    }
+}

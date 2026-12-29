@@ -1,0 +1,271 @@
+/// Windows 11 Light Fluent palette and reusable style builders for Bloodcovery.
+namespace bloodcovery.gui
+
+pub fn c_canvas() -> ui.Color { ui.Color.srgb(243u8, 243u8, 243u8, 1.0) }
+pub fn c_sidebar() -> ui.Color { ui.Color.srgb(236u8, 238u8, 241u8, 1.0) }
+pub fn c_card() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+pub fn c_subtle() -> ui.Color { ui.Color.srgb(247u8, 248u8, 250u8, 1.0) }
+pub fn c_border() -> ui.Color { ui.Color.srgb(220u8, 223u8, 228u8, 1.0) }
+pub fn c_border_strong() -> ui.Color { ui.Color.srgb(198u8, 203u8, 210u8, 1.0) }
+
+pub fn c_accent() -> ui.Color { ui.Color.srgb(0u8, 103u8, 192u8, 1.0) }
+pub fn c_accent_hover() -> ui.Color { ui.Color.srgb(0u8, 91u8, 168u8, 1.0) }
+pub fn c_accent_pressed() -> ui.Color { ui.Color.srgb(0u8, 78u8, 140u8, 1.0) }
+pub fn c_accent_tint() -> ui.Color { ui.Color.srgb(232u8, 240u8, 250u8, 1.0) }
+pub fn c_nav_hover() -> ui.Color { ui.Color.srgb(226u8, 229u8, 234u8, 1.0) }
+
+pub fn c_ink() -> ui.Color { ui.Color.srgb(26u8, 26u8, 26u8, 1.0) }
+pub fn c_muted() -> ui.Color { ui.Color.srgb(87u8, 91u8, 98u8, 1.0) }
+pub fn c_white() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+
+pub fn c_ok_fg() -> ui.Color { ui.Color.srgb(15u8, 106u8, 47u8, 1.0) }
+pub fn c_ok_bg() -> ui.Color { ui.Color.srgb(233u8, 246u8, 238u8, 1.0) }
+pub fn c_warn_fg() -> ui.Color { ui.Color.srgb(138u8, 83u8, 0u8, 1.0) }
+pub fn c_warn_bg() -> ui.Color { ui.Color.srgb(255u8, 245u8, 224u8, 1.0) }
+pub fn c_danger_fg() -> ui.Color { ui.Color.srgb(180u8, 35u8, 24u8, 1.0) }
+pub fn c_danger_bg() -> ui.Color { ui.Color.srgb(252u8, 236u8, 235u8, 1.0) }
+pub fn c_neutral_fg() -> ui.Color { ui.Color.srgb(59u8, 64u8, 72u8, 1.0) }
+pub fn c_neutral_bg() -> ui.Color { ui.Color.srgb(236u8, 237u8, 240u8, 1.0) }
+
+/// Style for a rounded white card with a crisp 1px border.
+pub fn card_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.all(15.0),
+    })
+}
+
+/// Style for a compact stat card on the Results view.
+pub fn stat_card_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 12.0),
+    })
+}
+
+/// Style for the sidebar container.
+pub fn sidebar_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_sidebar()),
+        pad: ui.Insets.xy(12.0, 16.0),
+    })
+}
+
+/// Style for a primary Fluent blue action button.
+pub fn primary_btn_style(mut v: ui.View<Msg>, disabled: bool) -> ui.StyleId {
+    if disabled {
+        return v.style(ui.Style {
+            bg: .Some(c_neutral_bg()),
+            color: .Some(c_muted()),
+            border: .Some(c_border()),
+            border_w: 1.0,
+            radius: 6.0,
+            pad: ui.Insets.xy(16.0, 8.0),
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+        })
+    }
+    v.style(ui.Style {
+        bg: .Some(c_accent()),
+        hover_bg: .Some(c_accent_hover()),
+        pressed_bg: .Some(c_accent_pressed()),
+        color: .Some(c_white()),
+        radius: 6.0,
+        pad: ui.Insets.xy(16.0, 8.0),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+}
+
+/// Style for a secondary outlined button.
+pub fn secondary_btn_style(mut v: ui.View<Msg>, disabled: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if disabled { c_subtle() } else { c_card() }),
+        hover_bg: .Some(if disabled { c_subtle() } else { c_accent_tint() }),
+        pressed_bg: .Some(if disabled { c_subtle() } else { c_border() }),
+        border: .Some(c_border_strong()),
+        border_w: 1.0,
+        color: .Some(if disabled { c_muted() } else { c_ink() }),
+        radius: 6.0,
+        pad: ui.Insets.xy(12.0, 7.0),
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
+    })
+}
+
+/// Style for a small selectable chip (e.g. drive shortcuts, retry count).
+pub fn chip_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if active { c_accent_tint() } else { c_card() }),
+        hover_bg: .Some(c_accent_tint()),
+        pressed_bg: .Some(c_border()),
+        border: .Some(if active { c_accent() } else { c_border_strong() }),
+        border_w: 1.0,
+        color: .Some(if active { c_accent_pressed() } else { c_ink() }),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+    })
+}
+
+/// Style for a destructive cancel button.
+pub fn danger_btn_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_danger_bg()),
+        hover_bg: .Some(ui.Color.srgb(248u8, 220u8, 218u8, 1.0)),
+        pressed_bg: .Some(ui.Color.srgb(242u8, 204u8, 200u8, 1.0)),
+        border: .Some(c_danger_fg()),
+        border_w: 1.0,
+        color: .Some(c_danger_fg()),
+        radius: 6.0,
+        pad: ui.Insets.xy(14.0, 8.0),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+}
+
+/// Renders a compact tinted status/confidence/filesystem pill with a real rounded background.
+pub fn draw_pill(mut v: ui.View<Msg>, key: str, label: str, tone: str) {
+    let (fg, bg) = if tone == "ok" || tone == "high" || tone == "recovered" {
+        (c_ok_fg(), c_ok_bg())
+    } else if tone == "warn" || tone == "partial_overwrite" || tone == "medium" || tone == "duplicate" {
+        (c_warn_fg(), c_warn_bg())
+    } else if tone == "danger" || tone == "low" {
+        (c_danger_fg(), c_danger_bg())
+    } else if tone == "accent" || tone == "info" {
+        (c_accent_pressed(), c_accent_tint())
+    } else {
+        (c_neutral_fg(), c_neutral_bg())
+    }
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg),
+        radius: 4.0,
+        pad: ui.Insets.xy(8.0, 3.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    v.row(key, ui.Box { style: box_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.text("t", label, txt_st)
+    }
+}
+
+/// Compact Windows 11 Fluent toggle switch using Bloodcovery's blue accent (`#0067C0`).
+pub fn draw_fluent_switch(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
+    let off_color = ui.Color.srgb(190u8, 196u8, 204u8, 1.0)
+    let response = motion.SNAP.enter
+    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let action_st = v.style(ui.Style {
+            pad: ui.Insets { left: 2.0, top: 7.0, right: 56.0, bottom: 7.0 },
+            bg: .Some(ui.Color.clear()),
+            color: .Some(c_ink()),
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, move msg)
+        v.describe_switch(checked)
+        let overlay_st = v.style(ui.Style {
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 2.0, bottom: 0.0 },
+        })
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, style: overlay_st }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            let track_st = v.style(ui.Style {
+                corners: .Capsule,
+                bg: .Some(off_color),
+                focus_for: owner,
+            })
+            v.stack("track", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0), style: track_st }) { mut v =>
+                let accent_st = v.style(ui.Style {
+                    corners: .Capsule,
+                    bg: .Some(c_accent()),
+                    opacity: if checked { 1.0 } else { 0.0 },
+                    transition: .Curve(response),
+                })
+                v.col("accent", ui.Box { w: .Fill, h: .Fill, style: accent_st }) { mut _v => () }
+                let left_pad: f32 = if checked { 23.0 } else { 3.0 }
+                let right_pad: f32 = if checked { 3.0 } else { 23.0 }
+                let rail_st = v.style(ui.Style {
+                    pad: ui.Insets { left: left_pad, top: 3.0, right: right_pad, bottom: 3.0 },
+                })
+                v.col("rail", ui.Box { w: .Fill, h: .Fill, style: rail_st }) { mut v =>
+                    let thumb_st = v.style(ui.Style {
+                        corners: .Capsule,
+                        bg: .Some(c_white()),
+                        transition: .Curve(response),
+                        shadow_blur: 2.0,
+                        shadow_dy: 0.5,
+                        shadow_alpha: 0.24,
+                    })
+                    v.col("thumb", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: thumb_st }) { mut _v => () }
+                }
+            }
+        }
+    }
+}
+
+/// Determinate Windows 11 Fluent progress bar using `#0067C0` accent fill.
+pub fn draw_fluent_progress_bar(mut v: ui.View<Msg>, key: str, value: f32) {
+    let clamped = ui.clamp01(value)
+    let rest = 1.0 - clamped
+    let fill_opacity: f32 = if clamped > 0.0 { 1.0 } else { 0.0 }
+    let cols: [ui.GridTrack; 2] = if clamped <= 0.0 {
+        [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+    } else if rest <= 0.0 {
+        [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+    } else {
+        [.Fr { n: clamped }, .Fr { n: rest }]
+    }
+    let track_st = v.style(ui.Style {
+        corners: .Capsule,
+        bg: .Some(ui.Color.srgb(228u8, 232u8, 238u8, 1.0)),
+        clip_children: true,
+    })
+    v.grid(key, ui.Box { w: .Fill, h: .Fixed(8.0), style: track_st }, cols) { mut v =>
+        let fill_st = v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(c_accent()),
+            opacity: fill_opacity,
+        })
+        v.col("fill", ui.Box { w: .Fill, h: .Fixed(8.0), style: fill_st }) { mut _v => () }
+        v.spacer("rest", .Fill, .Fixed(8.0))
+    }
+}
+
+/// Draws a dismissible status/safety callout banner with guaranteed high contrast.
+pub fn draw_banner(mut v: ui.View<Msg>, tone: str, text: str) {
+    let (fg, bg) = if tone == "ok" {
+        (c_ok_fg(), c_ok_bg())
+    } else if tone == "warn" {
+        (c_warn_fg(), c_warn_bg())
+    } else if tone == "danger" {
+        (c_danger_fg(), c_danger_bg())
+    } else {
+        (c_accent_pressed(), c_accent_tint())
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        border: .Some(fg),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
+    })
+    let close_st = v.style(ui.Style {
+        color: .Some(fg),
+        hover_bg: .Some(c_card()),
+        radius: 4.0,
+        pad: ui.Insets.xy(8.0, 3.0),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    v.row("banner", ui.Box { style: st, align: .Center, gap: 12.0 }) { mut v =>
+        v.text_box("msg", text, .Fill, .Hug, txt_st)
+        v.button_box("dismiss", "Chiudi", .Hug, .Hug, close_st, .DismissBanner)
+    }
+}

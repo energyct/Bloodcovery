@@ -1,0 +1,161 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: "v0.0.26"
+  BLOOD_LINUX_ARCHIVE: "blood-0.0.26-linux-x86_64.tar.gz"
+  BLOOD_WIN_ARCHIVE: "blood-0.0.26-windows-x86_64.zip"
+
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: |
+          mkdir -p /tmp/blood-dl /tmp/blood-dist
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
+          cd /tmp/blood-dl
+          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
+          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          test -n "${BLOOD_BIN}"
+          echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
+
+      - name: Check, lint, and test
+        env:
+          BLOOD_CPU: "x86-64"
+        run: |
+          blood check
+          blood lint
+          blood test --all-reaching
+
+      - name: Build Linux x64 CLI binary
+        env:
+          BLOOD_CPU: "x86-64"
+        run: |
+          mkdir -p dist
+          blood build bloodcovery.main --release -o dist/bloodcovery-linux-x64
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodcovery-linux-x64
+          path: dist/bloodcovery-linux-x64
+
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ensure LLVM clang is on PATH
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+            } else {
+              choco install llvm -y --no-progress
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+            }
+          }
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\blood-dl", "$env:RUNNER_TEMP\blood-dist" | Out-Null
+          $base = "https://github.com/anomalyco/blood/releases/download/$env:BLOOD_VERSION"
+          $zipPath = "$env:RUNNER_TEMP\blood-dl\$env:BLOOD_WIN_ARCHIVE"
+          $sumPath = "$env:RUNNER_TEMP\blood-dl\SHA256SUMS.txt"
+          Invoke-WebRequest -Uri "$base/$env:BLOOD_WIN_ARCHIVE" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -OutFile $sumPath
+          $line = (Get-Content $sumPath | Where-Object { $_ -match "  $([regex]::Escape($env:BLOOD_WIN_ARCHIVE))$" } | Select-Object -First 1)
+          if (-not $line) { throw "Missing checksum for $env:BLOOD_WIN_ARCHIVE" }
+          $expected = ($line -split "\s+")[0].ToLower()
+          $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+          if ($expected -ne $actual) { throw "SHA-256 mismatch: expected $expected, got $actual" }
+          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\blood-dist" -Force
+          $bloodExe = Get-ChildItem -Path "$env:RUNNER_TEMP\blood-dist" -Recurse -Filter "blood.exe" | Select-Object -First 1
+          if (-not $bloodExe) { throw "blood.exe not found in archive" }
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+
+      - name: Build Windows x64 GUI executable
+        shell: pwsh
+        env:
+          BLOOD_CPU: "x86-64"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bloodcovery-windows-x64
+          path: dist/Bloodcovery-windows-x64.exe
+
+  publish:
+    needs: [build-linux-x64, build-windows-x64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          cd release-assets
+          chmod +x bloodcovery-linux-x64
+          sha256sum Bloodcovery-windows-x64.exe bloodcovery-linux-x64 > SHA256SUMS.txt
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt \
+              --title "Bloodcovery ${TAG}" \
+              --generate-notes
+          fi

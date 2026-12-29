@@ -1,0 +1,240 @@
+/// File-format registry: carvable kinds, sub-formats, signature checks, and endian readers.
+namespace bloodcovery.core.carve
+
+/// Refined file extension/sub-format determined by inspecting container internals.
+@derive(Copy, Eq, Show)
+pub enum SubKind {
+    Default,
+    Docx,
+    Xlsx,
+    Pptx,
+    Odt,
+    Jar,
+    Apk,
+    Wav,
+    Avi,
+    Webp,
+    Mov,
+    M4a,
+}
+
+/// Outcome of probing a buffer that starts at a candidate file header.
+@derive(Copy, Eq, Show)
+pub enum Measure {
+    /// A whole file of `len` bytes starts at offset 0.
+    Complete { len: u64, sub: SubKind = .Default },
+    /// The buffer ends before the file does: probe again with more bytes.
+    NeedMore,
+    /// The bytes are not a well-formed file of this kind.
+    Invalid,
+}
+
+/// Error returned when a `--types` filter contains an unknown format name.
+@derive(Show)
+pub struct InvalidKind {
+    pub name: str,
+}
+
+/// A file format the scanner can carve.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Jpeg,
+    Png,
+    Pdf,
+    Zip,
+    Mp4,
+    Riff,
+    Gif,
+    Bmp,
+    Sqlite,
+    Gzip,
+    Mp3,
+}
+
+priv fn mib(n: u64) -> u64 {
+    n * 1048576
+}
+
+/// Every supported kind, in matching priority order.
+pub fn Kind.all() -> Vec<Kind> {
+    [.Jpeg, .Png, .Pdf, .Zip, .Mp4, .Riff, .Gif, .Bmp, .Sqlite, .Gzip, .Mp3]
+}
+
+/// Default file extension used for recovered files of this kind.
+pub fn Kind.ext(k: Kind) -> str {
+    match k {
+        .Jpeg => "jpg",
+        .Png => "png",
+        .Pdf => "pdf",
+        .Zip => "zip",
+        .Mp4 => "mp4",
+        .Riff => "riff",
+        .Gif => "gif",
+        .Bmp => "bmp",
+        .Sqlite => "sqlite",
+        .Gzip => "gz",
+        .Mp3 => "mp3",
+    }
+}
+
+/// Extension combining `k` with an optional container `sub`-format.
+pub fn ext_for(k: Kind, sub: SubKind) -> str {
+    match sub {
+        .Default => k.ext(),
+        .Docx => "docx",
+        .Xlsx => "xlsx",
+        .Pptx => "pptx",
+        .Odt => "odt",
+        .Jar => "jar",
+        .Apk => "apk",
+        .Wav => "wav",
+        .Avi => "avi",
+        .Webp => "webp",
+        .Mov => "mov",
+        .M4a => "m4a",
+    }
+}
+
+/// Largest file the scanner will try to carve for this kind.
+pub fn Kind.max_size(k: Kind) -> u64 {
+    match k {
+        .Jpeg => mib(64),
+        .Png => mib(64),
+        .Pdf => mib(256),
+        .Zip => mib(256),
+        .Mp4 => mib(512),
+        .Riff => mib(256),
+        .Gif => mib(64),
+        .Bmp => mib(64),
+        .Sqlite => mib(256),
+        .Gzip => mib(128),
+        .Mp3 => mib(64),
+    }
+}
+
+/// True when the signature of `k` starts at `d[at]`.
+pub fn Kind.matches(k: Kind, d: [u8], at: u64) -> bool {
+    match k {
+        .Jpeg => bloodcovery.core.jpeg.matches(d, at),
+        .Png => bloodcovery.core.png.matches(d, at),
+        .Pdf => bloodcovery.core.pdf.matches(d, at),
+        .Zip => bloodcovery.core.zip.matches(d, at),
+        .Mp4 => bloodcovery.core.mp4.matches(d, at),
+        .Riff => bloodcovery.core.riff.matches(d, at),
+        .Gif => bloodcovery.core.gif.matches(d, at),
+        .Bmp => bloodcovery.core.bmp.matches(d, at),
+        .Sqlite => bloodcovery.core.sqlite.matches(d, at),
+        .Gzip => bloodcovery.core.gzip.matches(d, at),
+        .Mp3 => bloodcovery.core.mp3.matches(d, at),
+    }
+}
+
+/// Probes `d`, which starts at a header of kind `k`.
+pub fn Kind.measure(k: Kind, d: [u8]) -> Measure {
+    match k {
+        .Jpeg => bloodcovery.core.jpeg.measure(d),
+        .Png => bloodcovery.core.png.measure(d),
+        .Pdf => bloodcovery.core.pdf.measure(d),
+        .Zip => bloodcovery.core.zip.measure(d),
+        .Mp4 => bloodcovery.core.mp4.measure(d),
+        .Riff => bloodcovery.core.riff.measure(d),
+        .Gif => bloodcovery.core.gif.measure(d),
+        .Bmp => bloodcovery.core.bmp.measure(d),
+        .Sqlite => bloodcovery.core.sqlite.measure(d),
+        .Gzip => bloodcovery.core.gzip.measure(d),
+        .Mp3 => bloodcovery.core.mp3.measure(d),
+    }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b >= 0x41u8 && b <= 0x5Au8 {
+            out.push_byte(b + 32u8)
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+priv fn parse_one_kind(tok: str) -> Kind fails { InvalidKind } {
+    match tok {
+        "jpg" | "jpeg" => .Jpeg,
+        "png" => .Png,
+        "pdf" => .Pdf,
+        "zip" | "docx" | "xlsx" | "pptx" | "odt" | "jar" | "apk" => .Zip,
+        "mp4" | "mov" | "m4a" => .Mp4,
+        "riff" | "wav" | "avi" | "webp" => .Riff,
+        "gif" => .Gif,
+        "bmp" => .Bmp,
+        "sqlite" | "db" | "sqlite3" => .Sqlite,
+        "gz" | "gzip" => .Gzip,
+        "mp3" => .Mp3,
+        _ => fail InvalidKind { name: tok.clone() },
+    }
+}
+
+/// Parses a comma-separated `--types` list (`"all"` or `"jpg,png,pdf,docx"`).
+pub fn Kind.parse_filter(csv: str) -> Vec<Kind> fails { InvalidKind } {
+    let cleaned = ascii_lower(csv).trim()
+    if cleaned.is_empty() || cleaned == "all" {
+        return Kind.all()
+    }
+    let out: Vec<Kind> = []
+    for part in cleaned.split(",") {
+        let tok = part.trim()
+        if !tok.is_empty() {
+            let k = parse_one_kind(tok)?
+            if !out.contains(k) {
+                out.push(k)
+            }
+        }
+    }
+    if out.is_empty() {
+        return Kind.all()
+    }
+    out
+}
+
+/// The first kind whose signature starts at `d[at]`.
+pub fn detect(kinds: [Kind], d: [u8], at: u64) -> Option<Kind> {
+    for k in kinds {
+        if k.matches(d, at) {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// Big-endian u16 at `d[i]`; caller guarantees `i + 2 <= d.len()`.
+pub fn be16(d: [u8], i: u64) -> u64 {
+    (d[i].to_u64() << 8) | d[i + 1].to_u64()
+}
+
+/// Big-endian u32 at `d[i]`; caller guarantees `i + 4 <= d.len()`.
+pub fn be32(d: [u8], i: u64) -> u64 {
+    (be16(d, i) << 16) | be16(d, i + 2)
+}
+
+/// Big-endian u64 at `d[i]`; caller guarantees `i + 8 <= d.len()`.
+pub fn be64(d: [u8], i: u64) -> u64 {
+    (be32(d, i) << 32) | be32(d, i + 4)
+}
+
+/// Little-endian u16 at `d[i]`; caller guarantees `i + 2 <= d.len()`.
+pub fn le16(d: [u8], i: u64) -> u64 {
+    d[i].to_u64() | (d[i + 1].to_u64() << 8)
+}
+
+/// Little-endian u32 at `d[i]`; caller guarantees `i + 4 <= d.len()`.
+pub fn le32(d: [u8], i: u64) -> u64 {
+    le16(d, i) | (le16(d, i + 2) << 16)
+}
+
+/// Little-endian u64 at `d[i]`; caller guarantees `i + 8 <= d.len()`.
+pub fn le64(d: [u8], i: u64) -> u64 {
+    le32(d, i) | (le32(d, i + 4) << 32)
+}

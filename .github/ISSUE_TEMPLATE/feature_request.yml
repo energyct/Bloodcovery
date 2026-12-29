@@ -1,0 +1,16 @@
+name: Feature Request
+description: Suggest a new file format carver, filesystem parser, or GUI/CLI improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature summary
+      description: What would you like Bloodcovery to support?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Use case & format references (optional)
+      description: For new carvers or filesystems, link public specifications or describe synthetic test cases.

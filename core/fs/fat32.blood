@@ -1,0 +1,257 @@
+/// Read-only FAT32 deleted-file recovery with LFN (UTF-16LE) reconstruction.
+namespace bloodcovery.core.fs.fat32
+
+@derive(Copy)
+priv struct BootInfo {
+    bytes_per_sector: u64,
+    sectors_per_cluster: u64,
+    cluster_size: u64,
+    fat_offset: u64,
+    fat_bytes: u64,
+    data_offset: u64,
+    root_cluster: u64,
+    max_cluster: u64,
+}
+
+priv fn parse_boot(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<BootInfo> needs { bloodcovery.core.source.RawDisk } {
+    let b = bloodcovery.core.fs.read_bytes(vol_offset, 512, cfg, mut bad)
+    if b.len() < 512 || b[510] != 0x55u8 || b[511] != 0xAAu8 {
+        return .None
+    }
+    if b.view_of()[82..90] != b"FAT32   " {
+        return .None
+    }
+    let bps = bloodcovery.core.carve.le16(b.view_of(), 11)
+    let spc = b[13].to_u64()
+    let reserved = bloodcovery.core.carve.le16(b.view_of(), 14)
+    let num_fats = b[16].to_u64()
+    let fat_sectors = bloodcovery.core.carve.le32(b.view_of(), 36)
+    let root_cluster = bloodcovery.core.carve.le32(b.view_of(), 44)
+    if (bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) || spc == 0 || num_fats == 0 || fat_sectors == 0 || root_cluster < 2 {
+        return .None
+    }
+    let cluster_size = bps * spc
+    if cluster_size > 1048576 {
+        return .None
+    }
+    let fat_offset = vol_offset + reserved * bps
+    let fat_bytes = fat_sectors * bps
+    let data_offset = fat_offset + num_fats * fat_bytes
+    let max_cluster = 2 + fat_bytes / 4
+    .Some(BootInfo {
+        bytes_per_sector: bps,
+        sectors_per_cluster: spc,
+        cluster_size,
+        fat_offset,
+        fat_bytes,
+        data_offset,
+        root_cluster,
+        max_cluster,
+    })
+}
+
+priv fn cluster_off(b: BootInfo, cluster: u64) -> Option<u64> {
+    if cluster < 2 || cluster >= b.max_cluster {
+        return .None
+    }
+    let rel = cluster - 2
+    if rel > std.u64.MAX / b.cluster_size {
+        return .None
+    }
+    let off = b.data_offset + rel * b.cluster_size
+    .Some(off)
+}
+
+priv fn read_fat_entry(b: BootInfo, cluster: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> u64 needs { bloodcovery.core.source.RawDisk } {
+    if cluster >= b.max_cluster {
+        return 0x0FFFFFFF
+    }
+    let raw = bloodcovery.core.fs.read_bytes(b.fat_offset + cluster * 4, 4, cfg, mut bad)
+    if raw.len() < 4 {
+        return 0x0FFFFFFF
+    }
+    bloodcovery.core.carve.le32(raw.view_of(), 0) & 0x0FFFFFFF
+}
+
+priv fn lfn_fragment(entry: [u8]) -> str {
+    let raw: Vec<u8> = []
+    raw.push_bytes(entry[1..11])
+    raw.push_bytes(entry[14..26])
+    raw.push_bytes(entry[28..32])
+    bloodcovery.core.fs.decode_utf16le(raw, true)
+}
+
+priv fn short_name(entry: [u8], deleted: bool) -> str {
+    let base_bytes = entry[0..8].to_vec()
+    if deleted {
+        base_bytes[0] = 0x5Fu8 // '_'
+    }
+    let base = std.text.from_utf8_lossy(base_bytes).trim()
+    let ext = std.text.from_utf8_lossy(entry[8..11]).trim()
+    if ext.is_empty() {
+        base
+    } else {
+        "$base.$ext"
+    }
+}
+
+priv fn join_lfn(mut parts: Vec<str>) -> str {
+    let full = ""
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        full.push(parts[i])
+    }
+    full
+}
+
+priv fn read_chain(b: BootInfo, start: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, max_bytes: u64) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
+    let out = std.bytes.Bytes.new()
+    let seen: Set<u64> = Set.new()
+    let cur = start
+    while cur >= 2 && cur < 0x0FFFFFF8 && cur < b.max_cluster && !seen.contains(cur) && out.len() < max_bytes {
+        seen.insert(cur)
+        if cluster_off(b, cur) is .Some(off) {
+            let want = std.num.min(b.cluster_size, max_bytes - out.len())
+            let _ = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+        } else {
+            break
+        }
+        cur = read_fat_entry(b, cur, cfg, mut bad)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn read_deleted_data(b: BootInfo, first_cluster: u64, file_size: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> (Vec<u8>, str) needs { bloodcovery.core.source.RawDisk } {
+    if first_cluster < 2 || first_cluster >= b.max_cluster {
+        return ([], "low")
+    }
+    let first_fat = read_fat_entry(b, first_cluster, cfg, mut bad)
+    if first_fat != 0 && first_fat < 0x0FFFFFF8 {
+        // Cluster chain is still marked allocated -> potential overwrite or partial unlink.
+        return (read_chain(b, first_cluster, cfg, mut bad, file_size), "partial_overwrite")
+    }
+    let out = std.bytes.Bytes.with_capacity(file_size)
+    let cur = first_cluster
+    let overwritten = false
+    while out.len() < file_size && cur < b.max_cluster {
+        let entry = read_fat_entry(b, cur, cfg, mut bad)
+        if entry != 0 && cur != first_cluster {
+            overwritten = true
+        }
+        let .Some(off) = cluster_off(b, cur) else {
+            overwritten = true
+            break
+        }
+        let want = std.num.min(b.cluster_size, file_size - out.len())
+        let _ = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+        cur += 1
+    }
+    let conf = if overwritten { "partial_overwrite" } else { "high" }
+    (std.bytes.Bytes.into_vec(move out), conf)
+}
+
+/// Recovers deleted regular files from the FAT32 volume at `vol_offset` with optional progress/cancellation.
+pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap, ctrl: Option<view bloodcovery.core.source.JobControl>) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    let cfg = bloodcovery.core.source.ReadConfig { sector: opts.sector, retries: opts.retries }
+    let .Some(b) = parse_boot(vol_offset, cfg, mut bad) else {
+        return []
+    }
+    let queue: Vec<(u64, Vec<str>)> = [(b.root_cluster, [])]
+    let visited: Set<u64> = Set.new()
+    let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
+    bloodcovery.core.source.report_progress(ctrl, "Scansione FAT32", 0, 0, 0, bad.total_bad_bytes)
+
+    while !queue.is_empty() && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+        let (dir_cluster, dir_parts) = queue.pop() ?? (0, [])
+        if dir_cluster < 2 || visited.contains(dir_cluster) {
+            continue
+        }
+        visited.insert(dir_cluster)
+        let dir_bytes = read_chain(b, dir_cluster, cfg, mut bad, 16777216)
+        let d = dir_bytes.view_of()
+        let live_lfn: Vec<str> = []
+        let del_lfn: Vec<str> = []
+        let off: u64 = 0
+        while off + 32 <= d.len() && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+            let e = d[off..off + 32]
+            let first = e[0]
+            if first == 0x00u8 {
+                break
+            }
+            let attr = e[11]
+            let is_del = first == 0xE5u8
+            if attr == 0x0Fu8 {
+                if is_del {
+                    del_lfn.push(lfn_fragment(e))
+                } else {
+                    live_lfn.push(lfn_fragment(e))
+                }
+                off += 32
+                continue
+            }
+            if (attr & 0x08u8) != 0u8 {
+                // Volume label entry.
+                live_lfn.clear()
+                del_lfn.clear()
+                off += 32
+                continue
+            }
+            let hi = bloodcovery.core.carve.le16(e, 20)
+            let lo = bloodcovery.core.carve.le16(e, 26)
+            let first_cluster = (hi << 16) | lo
+            let file_size = bloodcovery.core.carve.le32(e, 28)
+            let is_dir = (attr & 0x10u8) != 0u8
+            let name = if is_del {
+                if !del_lfn.is_empty() {
+                    join_lfn(mut del_lfn)
+                } else {
+                    short_name(e, true)
+                }
+            } else {
+                if !live_lfn.is_empty() {
+                    join_lfn(mut live_lfn)
+                } else {
+                    short_name(e, false)
+                }
+            }
+            live_lfn = []
+            del_lfn = []
+
+            if is_dir && !is_del {
+                if name != "." && name != ".." && first_cluster >= 2 && !visited.contains(first_cluster) {
+                    let sub_parts = dir_parts.clone()
+                    sub_parts.push(name)
+                    queue.push((first_cluster, sub_parts))
+                }
+            } else if is_del && !is_dir && file_size > 0 && file_size <= opts.max_file_bytes {
+                let (data, conf) = read_deleted_data(b, first_cluster, file_size, cfg, mut bad)
+                let hash = std.enc.hex_32(std.crypto.sha256(data))
+                let parts = dir_parts.clone()
+                parts.push(name.clone())
+                let rel = bloodcovery.core.fs.sanitize_rel_path(parts)
+                let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, rel, data, opts.dry_run)?
+                let entry_off = cluster_off(b, first_cluster) ?? vol_offset
+                entries.push(bloodcovery.core.fs.RecoveredEntry {
+                    name,
+                    path: saved_path,
+                    fs_kind: "fat32",
+                    offset: entry_off,
+                    len: data.len(),
+                    sha256: hash,
+                    confidence: conf,
+                    mtime_unix: 0,
+                    status,
+                })
+                bloodcovery.core.source.report_progress(ctrl, "Scansione FAT32", visited.len(), visited.len() + queue.len(), entries.len(), bad.total_bad_bytes)
+            }
+            off += 32
+        }
+    }
+    entries
+}
+
+/// Recovers deleted regular files from the FAT32 volume at `vol_offset`.
+pub fn recover(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    recover_with_progress(vol_offset, out_dir, opts, mut bad, .None)?
+}

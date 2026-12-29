@@ -1,0 +1,132 @@
+/// Two-pass damaged-disk imager (fast healthy copy first, fine sector retry second).
+namespace bloodcovery.core.imager
+
+/// Parameters controlling how `clone_disk` reads and retries sectors.
+@derive(Copy, Eq, Show)
+pub struct ImageOptions {
+    pub block_size: u64 = 65536,
+    pub sector: u64 = 512,
+    pub retries: u64 = 2,
+    pub size_override: Option<u64> = .None,
+}
+
+/// Summary report written to the optional `--map` JSON file and printed on stdout.
+@derive(std.Json)
+pub struct ImageReport {
+    pub source: str,
+    pub dest: str,
+    pub total_bytes: u64,
+    pub recovered_bytes: u64,
+    pub bad_bytes: u64,
+    pub bad_ranges: Vec<bloodcovery.core.source.BadRange>,
+}
+
+/// Two-pass clone reading from `RawDisk` with optional live progress reporting and cancellation.
+pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option<str>, opts: ImageOptions, ctrl: Option<view bloodcovery.core.source.JobControl>) -> ImageReport needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    let total = bloodcovery.core.source.RawDisk.size()?
+    let block = if opts.block_size == 0 { 65536 } else { opts.block_size }
+    let sec = if opts.sector == 0 { 512 } else { opts.sector }
+    let out_fd = std.sys.Fs.open(dest, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close(move out_fd)?
+
+    let failed_chunks: Vec<bloodcovery.core.source.BadRange> = []
+    let buf = std.bytes.Bytes.with_capacity(block)
+
+    // Pass 1: sweep sequentially in large blocks to rescue healthy areas quickly.
+    let at: u64 = 0
+    bloodcovery.core.source.report_progress(ctrl, "Clonazione (passata 1)", 0, total, 0, 0)
+    while at < total && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+        let want = std.num.min(block, total - at)
+        buf.clear()
+        let res = try bloodcovery.core.source.RawDisk.read_at(at, want, mut buf)
+        match res {
+            .Ok(got) => {
+                if got > 0 {
+                    std.sys.Fs.write_at(out_fd, at, buf.view_range(0, got))?
+                }
+                if got < want {
+                    let rem = want - got
+                    buf.clear()
+                    buf.resize(rem, 0u8)
+                    std.sys.Fs.write_at(out_fd, at + got, buf.view_of())?
+                    failed_chunks.push(bloodcovery.core.source.BadRange { offset: at + got, len: rem })
+                }
+            },
+            .Err(_) => {
+                buf.clear()
+                buf.resize(want, 0u8)
+                std.sys.Fs.write_at(out_fd, at, buf.view_of())?
+                failed_chunks.push(bloodcovery.core.source.BadRange { offset: at, len: want })
+            },
+        }
+        at += want
+        bloodcovery.core.source.report_progress(ctrl, "Clonazione (passata 1)", at, total, 0, 0)
+    }
+
+    // Pass 2: revisit failed blocks with sector-level subdivision and retries.
+    let bad = bloodcovery.core.source.BadMap.new()
+    let cfg = bloodcovery.core.source.ReadConfig { sector: sec, retries: opts.retries }
+    let retried_total: u64 = 0
+    for r in failed_chunks {
+        retried_total += r.len
+    }
+    let retried_done: u64 = 0
+    for r in failed_chunks {
+        if bloodcovery.core.source.is_job_cancelled(ctrl) {
+            break
+        }
+        bloodcovery.core.source.report_progress(ctrl, "Recupero settori (passata 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
+        buf.clear()
+        let got = bloodcovery.core.source.read_resilient(r.offset, r.len, cfg, mut buf, mut bad)
+        if got > 0 {
+            std.sys.Fs.write_at(out_fd, r.offset, buf.view_range(0, got))?
+        }
+        retried_done += r.len
+        bloodcovery.core.source.report_progress(ctrl, "Recupero settori (passata 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
+    }
+
+    let bad_bytes = bad.total_bad_bytes
+    let processed = if bloodcovery.core.source.is_job_cancelled(ctrl) { at } else { total }
+    let recovered = if bad_bytes >= processed { 0 } else { processed - bad_bytes }
+    let report = ImageReport {
+        source: src_label.clone(),
+        dest: dest.clone(),
+        total_bytes: total,
+        recovered_bytes: recovered,
+        bad_bytes,
+        bad_ranges: move bad.ranges,
+    }
+    if !bloodcovery.core.source.is_job_cancelled(ctrl) {
+        if map_path is .Some(p) {
+            let raw_json = std.json.encode(report)
+            let pretty = try std.json.format_pretty(raw_json)
+            match pretty {
+                .Ok(txt) => std.sys.write_text(p, txt)?,
+                .Err(_) => std.sys.write_text(p, raw_json)?,
+            }
+        }
+    }
+    bloodcovery.core.source.report_progress(ctrl, "Completato", processed, total, 0, bad_bytes)
+    report
+}
+
+/// Two-pass clone reading from the provided `RawDisk` service and writing strictly to `dest`.
+pub fn clone_from_disk(src_label: str, dest: str, map_path: Option<str>, opts: ImageOptions) -> ImageReport needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    clone_from_disk_with_progress(src_label, dest, map_path, opts, .None)?
+}
+
+/// Opens `src` strictly read-only, runs the two-pass imager with optional progress/cancellation.
+pub fn clone_disk_with_progress(src: str, dest: str, map_path: Option<str>, opts: ImageOptions, ctrl: Option<view bloodcovery.core.source.JobControl>) -> ImageReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(src, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let total = bloodcovery.core.source.detect_size(fd, opts.size_override)?
+    let fd_ref: view std.os.Fd = fd
+    provide { bloodcovery.core.source.RawDisk.File(fd_ref, total) } {
+        clone_from_disk_with_progress(src, dest, map_path, opts, ctrl)?
+    }
+}
+
+/// Opens `src` strictly read-only, runs the two-pass imager into `dest`, and writes the optional JSON map.
+pub fn clone_disk(src: str, dest: str, map_path: Option<str>, opts: ImageOptions) -> ImageReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    clone_disk_with_progress(src, dest, map_path, opts, .None)?
+}

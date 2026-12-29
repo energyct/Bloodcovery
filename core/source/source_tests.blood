@@ -1,0 +1,185 @@
+namespace bloodcovery.core.source
+
+/// Deterministic mock disk that fails reads touching configured bad ranges.
+/// Each sector listed in `transient_once` fails on the first attempt and succeeds afterward.
+struct FaultState {
+    data: Vec<u8>,
+    hard_bad: Vec<BadRange>,
+    transient_once: Vec<BadRange>,
+    seen_transient: Set<u64>,
+}
+
+priv fn overlaps(a_off: u64, a_len: u64, b_off: u64, b_len: u64) -> bool {
+    let a_end = a_off + a_len
+    let b_end = b_off + b_len
+    a_off < b_end && b_off < a_end
+}
+
+layer RawDisk.FaultMut(state: view std.sync.Shared<std.sync.Mutex<FaultState>>): RawDisk {
+    fn size() -> u64 {
+        state.with_mutex { mut s => s.data.len() }
+    }
+
+    fn read_at(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let res: Result<Vec<u8>, std.sys.IoError> = state.with_mutex { mut s =>
+            let sz = s.data.len()
+            if at >= sz {
+                return .Ok([])
+            }
+            let want = std.num.min(len, sz - at)
+            for b in s.hard_bad {
+                if overlaps(at, want, b.offset, b.len) {
+                    return .Err(std.sys.IoError { kind: .Other { code: 5i32 }, path: "fault-disk" })
+                }
+            }
+            for t in s.transient_once {
+                if overlaps(at, want, t.offset, t.len) && !s.seen_transient.contains(t.offset) {
+                    s.seen_transient.insert(t.offset)
+                    return .Err(std.sys.IoError { kind: .Other { code: 5i32 }, path: "fault-disk" })
+                }
+            }
+            .Ok(s.data.view_of()[at..at + want].to_vec())
+        }
+        match res {
+            .Ok(bytes) => {
+                let n = bytes.len()
+                into.push_bytes(bytes)
+                n
+            },
+            .Err(e) => fail e,
+        }
+    }
+}
+
+fn pattern_disk(sectors: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(sectors * 512)
+    for i in 0..(sectors * 512) {
+        v.push(((i * 31 + 7) % 251).to_u8())
+    }
+    v
+}
+
+test "BadMap coalesces adjacent and overlapping ranges" {
+    let m = BadMap.new()
+    m.record(1024, 512)
+    m.record(2048, 512)
+    assert m.ranges.len() == 2
+    assert m.total_bad_bytes == 1024
+    // Bridge the gap between 1024..1536 and 2048..2560.
+    m.record(1536, 512)
+    assert m.ranges.len() == 1
+    assert m.ranges[0] == BadRange { offset: 1024, len: 1536 }
+    assert m.total_bad_bytes == 1536
+    // Overlap already-recorded bytes.
+    m.record(1280, 1536)
+    assert m.ranges.len() == 1
+    assert m.ranges[0] == BadRange { offset: 1024, len: 1792 }
+    assert m.total_bad_bytes == 1792
+}
+
+test "read_resilient isolates a single bad sector and preserves healthy bytes" {
+    let data = pattern_disk(8)
+    let want = data.clone()
+    let st = std.sync.Shared.new_mutex(FaultState {
+        data: move data,
+        hard_bad: [BadRange { offset: 1024, len: 512 }],
+        transient_once: [],
+        seen_transient: Set.new(),
+    })
+    let out = std.bytes.Bytes.new()
+    let bad = BadMap.new()
+    let cfg = ReadConfig { sector: 512, retries: 1 }
+    let got: u64 = 0
+    provide { RawDisk.FaultMut(st) } {
+        got = read_resilient(0, 4096, cfg, mut out, mut bad)
+    }
+    std.sync.Shared.release_mutex(move st)
+    assert got == 4096
+    assert bad.ranges.len() == 1
+    assert bad.ranges[0] == BadRange { offset: 1024, len: 512 }
+    assert bad.total_bad_bytes == 512
+    for i in 0..4096 {
+        let b = out.view_of()[i]
+        if i >= 1024 && i < 1536 {
+            assert b == 0u8
+        } else {
+            assert b == want[i]
+        }
+    }
+}
+
+test "read_resilient recovers transient read errors via retry" {
+    let data = pattern_disk(4)
+    let want = data.clone()
+    let st = std.sync.Shared.new_mutex(FaultState {
+        data: move data,
+        hard_bad: [],
+        transient_once: [BadRange { offset: 512, len: 512 }],
+        seen_transient: Set.new(),
+    })
+    let out = std.bytes.Bytes.new()
+    let bad = BadMap.new()
+    provide { RawDisk.FaultMut(st) } {
+        let got = read_resilient(0, 2048, ReadConfig { sector: 512, retries: 2 }, mut out, mut bad)
+        assert got == 2048
+    }
+    std.sync.Shared.release_mutex(move st)
+    assert bad.ranges.len() == 0
+    assert out.view_of() == want.view_of()
+}
+
+test "read_resilient records multiple disjoint bad sectors" {
+    let data = pattern_disk(8)
+    let st = std.sync.Shared.new_mutex(FaultState {
+        data: move data,
+        hard_bad: [
+            BadRange { offset: 0, len: 512 },
+            BadRange { offset: 2560, len: 512 },
+        ],
+        transient_once: [],
+        seen_transient: Set.new(),
+    })
+    let out = std.bytes.Bytes.new()
+    let bad = BadMap.new()
+    provide { RawDisk.FaultMut(st) } {
+        let got = read_resilient(0, 4096, ReadConfig { sector: 512, retries: 1 }, mut out, mut bad)
+        assert got == 4096
+    }
+    std.sync.Shared.release_mutex(move st)
+    assert bad.ranges.len() == 2
+    assert bad.ranges[0] == BadRange { offset: 0, len: 512 }
+    assert bad.ranges[1] == BadRange { offset: 2560, len: 512 }
+    assert bad.total_bad_bytes == 1024
+}
+
+test "check_safe_output blocks identical, nested, and same-drive paths" {
+    let eq_err = try check_safe_output("/tmp/disk.img", "/tmp/disk.img")
+    assert eq_err.is_err()
+    let win_err = try check_safe_output(r"\\.\E:", r"E:\recovered")
+    assert win_err.is_err()
+    let ok_res = try check_safe_output(r"\\.\E:", r"F:\recovered")
+    assert ok_res.is_ok()
+    let ok_img = try check_safe_output("/mnt/src/disk.img", "/mnt/out")
+    assert ok_img.is_ok()
+}
+
+test "JobControl tracks progress and preserves cancel flag" {
+    let c = JobControl.new()
+    let worker = c.share()
+    worker.update("Scansione", 1024, 4096, 2, 0)
+    let s1 = c.snapshot()
+    assert s1.phase == "Scansione"
+    assert s1.done_bytes == 1024
+    assert s1.total_bytes == 4096
+    assert s1.files_found == 2
+    assert !s1.cancelled
+    c.cancel()
+    assert worker.is_cancelled()
+    worker.update("Scansione", 2048, 4096, 3, 512)
+    let s2 = c.snapshot()
+    assert s2.cancelled
+    assert s2.done_bytes == 2048
+    assert s2.bad_bytes == 512
+    JobControl.release(move worker)
+    JobControl.release(move c)
+}

@@ -1,0 +1,450 @@
+/// Read-only NTFS deleted-file recovery via `$MFT` scanning, USA fixup, and data-run decoding.
+namespace bloodcovery.core.fs.ntfs
+
+@derive(Copy)
+priv struct DataRun {
+    lcn: i64,
+    clusters: u64,
+    sparse: bool,
+}
+
+@derive(Copy)
+priv struct BootInfo {
+    bytes_per_sector: u64,
+    cluster_size: u64,
+    mft_lcn: u64,
+    mft_record_size: u64,
+}
+
+priv struct MftMeta {
+    record_id: u64,
+    in_use: bool,
+    is_dir: bool,
+    parent_id: u64,
+    name: str,
+    name_prio: u8,
+    mtime_unix: i64,
+    has_data: bool,
+    resident_data: Vec<u8>,
+    data_size: u64,
+    runs: Vec<DataRun>,
+}
+
+priv fn parse_boot(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<BootInfo> needs { bloodcovery.core.source.RawDisk } {
+    let b = bloodcovery.core.fs.read_bytes(vol_offset, 512, cfg, mut bad)
+    if b.len() < 512 || b[510] != 0x55u8 || b[511] != 0xAAu8 {
+        return .None
+    }
+    if b.view_of()[3..11] != b"NTFS    " {
+        return .None
+    }
+    let bps = bloodcovery.core.carve.le16(b.view_of(), 11)
+    if bps != 512 && bps != 1024 && bps != 2048 && bps != 4096 {
+        return .None
+    }
+    let spc_raw = b[13].to_u64()
+    if spc_raw == 0 {
+        return .None
+    }
+    let spc = if spc_raw > 128 {
+        let shift = 256 - spc_raw
+        if shift > 24 {
+            return .None
+        }
+        1u64 << shift
+    } else {
+        spc_raw
+    }
+    let cluster_size = bps * spc
+    if cluster_size == 0 || cluster_size > 1048576 {
+        return .None
+    }
+    let mft_lcn = bloodcovery.core.carve.le64(b.view_of(), 48)
+    let cpmr_raw = b[64].to_u64()
+    let mft_rec_size = if cpmr_raw == 0 {
+        return .None
+    } else if cpmr_raw >= 128 {
+        let shift = 256 - cpmr_raw
+        if shift < 9 || shift > 16 {
+            return .None
+        }
+        1u64 << shift
+    } else {
+        cpmr_raw * cluster_size
+    }
+    if mft_rec_size < 512 || mft_rec_size > 4096 || (mft_rec_size % 512) != 0 {
+        return .None
+    }
+    .Some(BootInfo { bytes_per_sector: bps, cluster_size, mft_lcn, mft_record_size: mft_rec_size })
+}
+
+/// Validates and applies the NTFS Update Sequence Array (USA) fixup across 512-byte sectors.
+pub fn apply_fixup(mut rec: Vec<u8>) -> bool {
+    if rec.len() < 48 || rec.view_of()[0..4] != b"FILE" {
+        return false
+    }
+    let usa_off = bloodcovery.core.carve.le16(rec.view_of(), 4)
+    let usa_cnt = bloodcovery.core.carve.le16(rec.view_of(), 6)
+    if usa_off < 42 || usa_cnt < 2 || usa_off > rec.len() || (usa_cnt * 2) > rec.len() - usa_off {
+        return false
+    }
+    let seq0 = rec[usa_off]
+    let seq1 = rec[usa_off + 1]
+    let sectors = usa_cnt - 1
+    for s in 1..=sectors {
+        let end_off = s * 512
+        if end_off > rec.len() || end_off < 2 {
+            return false
+        }
+        if rec[end_off - 2] != seq0 || rec[end_off - 1] != seq1 {
+            return false
+        }
+        let rep_off = usa_off + s * 2
+        rec[end_off - 2] = rec[rep_off]
+        rec[end_off - 1] = rec[rep_off + 1]
+    }
+    true
+}
+
+priv fn read_signed_le(d: [u8], at: u64, n: u64) -> i64 {
+    let val: u64 = 0
+    for i in 0..n {
+        val = val | (d[at + i].to_u64() << (i * 8))
+    }
+    if n < 8 {
+        let sign_bit = 1u64 << (n * 8 - 1)
+        if (val & sign_bit) != 0 {
+            let mask = 0u64.wrapping_sub(1u64 << (n * 8))
+            val = val | mask
+        }
+    }
+    val.to_i64()
+}
+
+priv fn decode_runs(d: [u8], start: u64, end: u64) -> Vec<DataRun> {
+    let runs: Vec<DataRun> = []
+    let p = start
+    let cur_lcn: i64 = 0
+    while p < end {
+        let hdr = d[p]
+        if hdr == 0u8 {
+            break
+        }
+        let len_bytes = (hdr & 0x0Fu8).to_u64()
+        let off_bytes = ((hdr >> 4) & 0x0Fu8).to_u64()
+        if len_bytes == 0 || len_bytes > 8 || off_bytes > 8 {
+            break
+        }
+        if end - p < 1 + len_bytes + off_bytes {
+            break
+        }
+        let clusters: u64 = 0
+        for i in 0..len_bytes {
+            clusters = clusters | (d[p + 1 + i].to_u64() << (i * 8))
+        }
+        if clusters == 0 {
+            p += 1 + len_bytes + off_bytes
+            continue
+        }
+        if off_bytes == 0 {
+            runs.push(DataRun { lcn: 0, clusters, sparse: true })
+        } else {
+            let delta = read_signed_le(d, p + 1 + len_bytes, off_bytes)
+            // Guard against corrupted deltas causing overflow.
+            let next_u = cur_lcn.to_u64().wrapping_add(delta.to_u64())
+            cur_lcn = next_u.to_i64()
+            if cur_lcn < 0 {
+                break
+            }
+            runs.push(DataRun { lcn: cur_lcn, clusters, sparse: false })
+        }
+        p += 1 + len_bytes + off_bytes
+    }
+    runs
+}
+
+priv fn filetime_to_unix(ft: u64) -> i64 {
+    let secs = ft / 10000000
+    let epoch_diff: u64 = 11644473600
+    if secs < epoch_diff {
+        0
+    } else {
+        (secs - epoch_diff).to_i64()
+    }
+}
+
+priv fn ns_priority(ns: u8) -> u8 {
+    if ns == 3u8 {
+        4u8
+    } else if ns == 1u8 {
+        3u8
+    } else if ns == 0u8 {
+        2u8
+    } else {
+        1u8
+    }
+}
+
+priv fn parse_mft_record(record_id: u64, move raw: Vec<u8>) -> Option<MftMeta> {
+    let rec = raw
+    if !apply_fixup(mut rec) {
+        return .None
+    }
+    let d = rec.view_of()
+    let flags = bloodcovery.core.carve.le16(d, 22)
+    let first_attr = bloodcovery.core.carve.le16(d, 20)
+    let used_raw = bloodcovery.core.carve.le32(d, 24)
+    let used = std.num.min(used_raw, d.len())
+    if first_attr >= used {
+        return .None
+    }
+    let meta = MftMeta {
+        record_id,
+        in_use: (flags & 1) != 0,
+        is_dir: (flags & 2) != 0,
+        parent_id: 5,
+        name: "",
+        name_prio: 0u8,
+        mtime_unix: 0,
+        has_data: false,
+        resident_data: [],
+        data_size: 0,
+        runs: [],
+    }
+    let off = first_attr
+    while off + 16 <= used {
+        let attr_type = bloodcovery.core.carve.le32(d, off)
+        if attr_type == 0xFFFFFFFF {
+            break
+        }
+        let attr_len = bloodcovery.core.carve.le32(d, off + 4)
+        if attr_len < 16 || attr_len > used - off {
+            break
+        }
+        let non_res = d[off + 8]
+        let name_len = d[off + 9].to_u64()
+        let attr_end = off + attr_len
+
+        if attr_type == 0x10 && non_res == 0u8 && attr_len >= 24 {
+            let vlen = bloodcovery.core.carve.le32(d, off + 16)
+            let voff = bloodcovery.core.carve.le16(d, off + 20)
+            if voff + vlen <= attr_len && vlen >= 16 {
+                meta.mtime_unix = filetime_to_unix(bloodcovery.core.carve.le64(d, off + voff + 8))
+            }
+        } else if attr_type == 0x30 && non_res == 0u8 && attr_len >= 24 {
+            let vlen = bloodcovery.core.carve.le32(d, off + 16)
+            let voff = bloodcovery.core.carve.le16(d, off + 20)
+            if voff + vlen <= attr_len && vlen >= 66 {
+                let p = off + voff
+                let nchars = d[p + 64].to_u64()
+                let prio = ns_priority(d[p + 65])
+                if 66 + nchars * 2 <= vlen && prio > meta.name_prio {
+                    meta.parent_id = bloodcovery.core.carve.le64(d, p) & 0x0000FFFFFFFFFFFFu64
+                    meta.name = bloodcovery.core.fs.decode_utf16le(d[p + 66..p + 66 + nchars * 2], false)
+                    meta.name_prio = prio
+                }
+            }
+        } else if attr_type == 0x80 && name_len == 0 {
+            if non_res == 0u8 && attr_len >= 24 {
+                let vlen = bloodcovery.core.carve.le32(d, off + 16)
+                let voff = bloodcovery.core.carve.le16(d, off + 20)
+                if voff + vlen <= attr_len {
+                    meta.has_data = true
+                    meta.resident_data = d[off + voff..off + voff + vlen].to_vec()
+                    meta.data_size = vlen
+                }
+            } else if non_res == 1u8 && attr_len >= 56 {
+                let runs_off = bloodcovery.core.carve.le16(d, off + 32)
+                let real_sz = bloodcovery.core.carve.le64(d, off + 48)
+                if runs_off >= 40 && off + runs_off < attr_end {
+                    meta.has_data = true
+                    meta.data_size = real_sz
+                    meta.runs = decode_runs(d, off + runs_off, attr_end)
+                }
+            }
+        }
+        off = attr_end
+    }
+    .Some(meta)
+}
+
+priv fn build_path(id: u64, dirs: Map<u64, (u64, str)>, leaf: str) -> str {
+    let rev: Vec<str> = [leaf.clone()]
+    let cur = id
+    let seen: Set<u64> = Set.new()
+    let hops: u64 = 0
+    while hops < 64 && cur != 5 && cur != 0 && !seen.contains(cur) {
+        seen.insert(cur)
+        match dirs.get_view(cur) {
+            .Some(entry) => {
+                let (parent, name) = (entry.0, entry.1.clone())
+                if !name.is_empty() && name != "." {
+                    rev.push(name)
+                }
+                if parent == cur {
+                    break
+                }
+                cur = parent
+            },
+            .None => break,
+        }
+        hops += 1
+    }
+    let parts: Vec<str> = []
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        parts.push(rev[i].clone())
+    }
+    bloodcovery.core.fs.sanitize_rel_path(parts)
+}
+
+priv fn overlaps_live(runs: [DataRun], live: [(u64, u64)]) -> bool {
+    for r in runs {
+        if r.sparse {
+            continue
+        }
+        let r_start = r.lcn.to_u64()
+        let r_end = r_start + r.clusters
+        for (l_start, l_end) in live {
+            if r_start < l_end && l_start < r_end {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn mft_extents(boot: BootInfo, vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<(u64, u64)> needs { bloodcovery.core.source.RawDisk } {
+    if boot.mft_lcn > std.u64.MAX / boot.cluster_size {
+        return []
+    }
+    let mft_start = vol_offset + boot.mft_lcn * boot.cluster_size
+    let rec0 = bloodcovery.core.fs.read_bytes(mft_start, boot.mft_record_size, cfg, mut bad)
+    if parse_mft_record(0, move rec0) is .Some(m0) {
+        if !m0.runs.is_empty() {
+            let out: Vec<(u64, u64)> = []
+            for r in m0.runs {
+                if !r.sparse && r.lcn >= 0 {
+                    let lcn_u = r.lcn.to_u64()
+                    if lcn_u <= std.u64.MAX / boot.cluster_size && r.clusters <= std.u64.MAX / boot.cluster_size {
+                        out.push((vol_offset + lcn_u * boot.cluster_size, r.clusters * boot.cluster_size))
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out
+            }
+        }
+    }
+    // Fallback when record 0 is damaged: scan up to 64 MiB sequentially from mft_start.
+    let disk_sz = bloodcovery.core.source.RawDisk.size() ?? 0
+    if mft_start >= disk_sz {
+        return []
+    }
+    [(mft_start, std.num.min(67108864, disk_sz - mft_start))]
+}
+
+/// Recovers deleted regular files from the NTFS volume at `vol_offset` with optional progress/cancellation.
+pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap, ctrl: Option<view bloodcovery.core.source.JobControl>) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    let cfg = bloodcovery.core.source.ReadConfig { sector: opts.sector, retries: opts.retries }
+    let .Some(boot) = parse_boot(vol_offset, cfg, mut bad) else {
+        return []
+    }
+    let extents = mft_extents(boot, vol_offset, cfg, mut bad)
+    let dirs: Map<u64, (u64, str)> = Map.new()
+    let live_ranges: Vec<(u64, u64)> = []
+    let candidates: Vec<(u64, MftMeta)> = []
+    let max_records: u64 = 262144
+    let rec_id: u64 = 0
+    let total_mft_bytes: u64 = 0
+    for (_, ext_len) in extents {
+        total_mft_bytes += ext_len
+    }
+    let done_mft_bytes: u64 = 0
+    bloodcovery.core.source.report_progress(ctrl, "Scansione NTFS ($$MFT)", 0, total_mft_bytes, 0, bad.total_bad_bytes)
+
+    // Pass 1: collect directory map, live cluster ranges, and deleted file candidates.
+    for (ext_off, ext_len) in extents {
+        let local: u64 = 0
+        while local + boot.mft_record_size <= ext_len && rec_id < max_records {
+            if (rec_id % 64) == 0 {
+                if bloodcovery.core.source.is_job_cancelled(ctrl) {
+                    return []
+                }
+                bloodcovery.core.source.report_progress(ctrl, "Scansione NTFS ($$MFT)", done_mft_bytes + local, total_mft_bytes, candidates.len(), bad.total_bad_bytes)
+            }
+            let rec_off = ext_off + local
+            let raw = bloodcovery.core.fs.read_bytes(rec_off, boot.mft_record_size, cfg, mut bad)
+            if parse_mft_record(rec_id, move raw) is .Some(m) {
+                if !m.name.is_empty() {
+                    dirs.insert(rec_id, (m.parent_id, m.name.clone()))
+                }
+                if m.in_use {
+                    for r in m.runs {
+                        if !r.sparse && r.lcn >= 0 {
+                            let s = r.lcn.to_u64()
+                            if s <= std.u64.MAX - r.clusters {
+                                live_ranges.push((s, s + r.clusters))
+                            }
+                        }
+                    }
+                } else if !m.is_dir && !m.name.is_empty() && m.has_data && m.data_size <= opts.max_file_bytes {
+                    candidates.push((rec_off, move m))
+                }
+            }
+            local += boot.mft_record_size
+            rec_id += 1
+        }
+        done_mft_bytes += ext_len
+    }
+
+    // Pass 2: reconstruct paths, check live-cluster overlap, extract & hash deleted files.
+    let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
+    for (rec_off, m) in candidates {
+        if bloodcovery.core.source.is_job_cancelled(ctrl) {
+            break
+        }
+        let rel = build_path(m.parent_id, dirs, m.name)
+        let (data, confidence) = if !m.runs.is_empty() {
+            let byte_runs: Vec<(u64, u64)> = []
+            for r in m.runs {
+                if r.sparse {
+                    if r.clusters <= std.u64.MAX / boot.cluster_size {
+                        byte_runs.push((0, r.clusters * boot.cluster_size))
+                    }
+                } else if r.lcn >= 0 {
+                    let lcn_u = r.lcn.to_u64()
+                    if lcn_u <= std.u64.MAX / boot.cluster_size && r.clusters <= std.u64.MAX / boot.cluster_size {
+                        byte_runs.push((vol_offset + lcn_u * boot.cluster_size, r.clusters * boot.cluster_size))
+                    }
+                }
+            }
+            let conf = if overlaps_live(m.runs, live_ranges) { "partial_overwrite" } else { "high" }
+            let buf = bloodcovery.core.fs.read_offset_len_list(byte_runs, m.data_size, cfg, mut bad)
+            (buf, conf)
+        } else {
+            (m.resident_data.clone(), "high")
+        }
+        let hash = std.enc.hex_32(std.crypto.sha256(data))
+        let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, rel, data, opts.dry_run)?
+        entries.push(bloodcovery.core.fs.RecoveredEntry {
+            name: m.name.clone(),
+            path: saved_path,
+            fs_kind: "ntfs",
+            offset: rec_off,
+            len: data.len(),
+            sha256: hash,
+            confidence,
+            mtime_unix: m.mtime_unix,
+            status,
+        })
+        bloodcovery.core.source.report_progress(ctrl, "Estrazione NTFS", entries.len(), candidates.len(), entries.len(), bad.total_bad_bytes)
+    }
+    entries
+}
+
+/// Recovers deleted regular files from the NTFS volume at `vol_offset`.
+pub fn recover(vol_offset: u64, out_dir: str, opts: bloodcovery.core.fs.UndeleteOptions, mut bad: bloodcovery.core.source.BadMap) -> Vec<bloodcovery.core.fs.RecoveredEntry> needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    recover_with_progress(vol_offset, out_dir, opts, mut bad, .None)?
+}

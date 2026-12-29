@@ -1,0 +1,89 @@
+/// Cooperative progress reporting and cancellation shared between recovery engines, CLI, and GUI.
+namespace bloodcovery.core.source
+
+/// Immutable progress snapshot polled by UI threads without locking during rendering.
+pub struct ProgressSnapshot {
+    pub phase: str = "",
+    pub done_bytes: u64 = 0,
+    pub total_bytes: u64 = 0,
+    pub files_found: u64 = 0,
+    pub bad_bytes: u64 = 0,
+    pub cancelled: bool = false,
+}
+
+/// Thread-safe handle shared between a background recovery worker and the UI thread.
+pub linear struct JobControl {
+    priv state: std.sync.Shared<std.sync.Mutex<ProgressSnapshot>>,
+}
+
+/// Creates a new `JobControl` initialized to an idle snapshot.
+pub fn JobControl.new() -> JobControl {
+    JobControl { state: std.sync.Shared.new_mutex(ProgressSnapshot {}) }
+}
+
+/// Wraps an already-shared mutex handle (used by background workers via `.share()`).
+pub fn JobControl.from_shared(move state: std.sync.Shared<std.sync.Mutex<ProgressSnapshot>>) -> JobControl {
+    JobControl { state }
+}
+
+/// Creates another handle sharing the same underlying progress state.
+pub fn JobControl.share(c: view JobControl) -> JobControl {
+    JobControl { state: c.state.share() }
+}
+
+/// Releases one handle; the underlying mutex is freed when the last handle drops.
+pub fn JobControl.release(move c: JobControl) {
+    let JobControl { state } = move c
+    std.sync.Shared.release_mutex(move state)
+}
+
+/// Requests cooperative cancellation of the running job.
+pub fn JobControl.cancel(c: view JobControl) {
+    c.state.with_mutex { mut s => s.cancelled = true }
+}
+
+/// True once `cancel()` has been called on any shared handle.
+pub fn JobControl.is_cancelled(c: view JobControl) -> bool {
+    c.state.with_mutex { mut s => s.cancelled }
+}
+
+/// Updates progress metrics atomically while preserving the `cancelled` flag.
+pub fn JobControl.update(c: view JobControl, phase: str, done_bytes: u64, total_bytes: u64, files_found: u64, bad_bytes: u64) {
+    c.state.with_mutex { mut s =>
+        s.phase = phase.clone()
+        s.done_bytes = done_bytes
+        s.total_bytes = total_bytes
+        s.files_found = files_found
+        s.bad_bytes = bad_bytes
+    }
+}
+
+/// Returns a cloned snapshot of the current progress state.
+pub fn JobControl.snapshot(c: view JobControl) -> ProgressSnapshot {
+    c.state.with_mutex { mut s =>
+        ProgressSnapshot {
+            phase: s.phase.clone(),
+            done_bytes: s.done_bytes,
+            total_bytes: s.total_bytes,
+            files_found: s.files_found,
+            bad_bytes: s.bad_bytes,
+            cancelled: s.cancelled,
+        }
+    }
+}
+
+/// Helper checking an optional `JobControl` for cancellation.
+pub fn is_job_cancelled(ctrl: Option<view JobControl>) -> bool {
+    if ctrl is .Some(c) {
+        c.is_cancelled()
+    } else {
+        false
+    }
+}
+
+/// Helper publishing a progress update when `ctrl` is `.Some`.
+pub fn report_progress(ctrl: Option<view JobControl>, phase: str, done_bytes: u64, total_bytes: u64, files_found: u64, bad_bytes: u64) {
+    if ctrl is .Some(c) {
+        c.update(phase, done_bytes, total_bytes, files_found, bad_bytes)
+    }
+}

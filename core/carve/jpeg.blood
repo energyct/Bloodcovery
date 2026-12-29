@@ -1,0 +1,80 @@
+/// JPEG/JFIF/EXIF carving: walks marker segments and entropy-coded scans up to EOI.
+namespace bloodcovery.core.jpeg
+
+/// SOI (`FF D8`) followed by the start of another marker.
+pub fn matches(d: [u8], at: u64) -> bool {
+    at <= d.len() && d.len() - at >= 4 && d[at] == 0xFFu8 && d[at + 1] == 0xD8u8 && d[at + 2] == 0xFFu8 && d[at + 3] >= 0xC0u8
+}
+
+/// Markers without a length field: TEM and RST0..RST7.
+priv fn is_standalone(m: u8) -> bool {
+    m == 0x01u8 || (m >= 0xD0u8 && m <= 0xD7u8)
+}
+
+/// Offset of the first real marker at or after `from` inside entropy-coded data.
+/// `FF 00` is a stuffed byte, `FF D0..D7` are restart markers, `FF FF` is fill.
+priv fn next_marker(d: [u8], from: u64) -> Option<u64> {
+    loop (i: u64 = from) {
+        let p = d.find_byte(std.num.min(i, d.len()), d.len(), 0xFFu8)
+        if p >= d.len() || d.len() - p < 2 {
+            break .None
+        }
+        let n = d[p + 1]
+        if n == 0xFFu8 {
+            continue(p + 1)
+        }
+        if n == 0x00u8 || is_standalone(n) {
+            continue(p + 2)
+        }
+        break .Some(p)
+    }
+}
+
+/// Length of the JPEG starting at `d[0]`. Requires at least one SOS scan before EOI.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    loop (i: u64 = 2, seen_sos: bool = false) {
+        if i >= d.len() || d.len() - i < 2 {
+            break .NeedMore
+        }
+        if d[i] != 0xFFu8 {
+            break .Invalid
+        }
+        let m = d[i + 1]
+        if m == 0xFFu8 {
+            continue(i + 1, seen_sos)
+        }
+        if m == 0xD9u8 {
+            if !seen_sos {
+                break .Invalid
+            }
+            break .Complete { len: i + 2 }
+        }
+        if is_standalone(m) {
+            continue(i + 2, seen_sos)
+        }
+        if m == 0xD8u8 || m == 0x00u8 {
+            break .Invalid
+        }
+        if d.len() - i < 4 {
+            break .NeedMore
+        }
+        let len = bloodcovery.core.carve.be16(d, i + 2)
+        if len < 2 {
+            break .Invalid
+        }
+        if d.len() - i < 2 + len {
+            break .NeedMore
+        }
+        let next = i + 2 + len
+        if m != 0xDAu8 {
+            continue(next, seen_sos)
+        }
+        if next_marker(d, next) is .Some(p) {
+            continue(p, true)
+        }
+        break .NeedMore
+    }
+}

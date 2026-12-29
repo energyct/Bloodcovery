@@ -1,0 +1,181 @@
+/// Fault-tolerant signature-based carving engine with SHA-256 hashing and deduplication.
+namespace bloodcovery.core.scanner
+
+/// Tuning knobs for a carving scan.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Headers are searched at multiples of this (filesystems align files to sectors).
+    pub sector: u64 = 512,
+    /// Bytes read per sequential chunk while looking for headers.
+    pub chunk: u64 = 4194304,
+    /// First probe size for a candidate; doubled up to the kind's maximum.
+    pub window: u64 = 1048576,
+    /// Read retries per failing sector before zero-filling and continuing.
+    pub retries: u64 = 2,
+    /// Starting byte offset in the image.
+    pub start_offset: u64 = 0,
+    /// Maximum bytes to scan (0 = scan to end of image).
+    pub max_bytes: u64 = 0,
+    /// Detect and hash files without writing them to disk.
+    pub dry_run: bool = false,
+    /// Skip writing duplicate files whose SHA-256 hash was already recovered.
+    pub dedup: bool = false,
+    /// Optional explicit image/device size override (0 = auto-detect).
+    pub size_override: u64 = 0,
+}
+
+/// One carved file entry.
+@derive(std.Json)
+pub struct Found {
+    pub kind: str,
+    pub offset: u64,
+    pub len: u64,
+    pub name: str,
+    pub sha256: str,
+    pub source: str,
+    pub status: str,
+}
+
+/// Complete outcome of a carving scan, including unreadable ranges encountered.
+@derive(std.Json)
+pub struct ScanResult {
+    pub files: Vec<Found>,
+    pub bad_sectors: Vec<bloodcovery.core.source.BadRange>,
+    pub bytes_scanned: u64,
+}
+
+/// `n` rounded up to a multiple of `step`.
+pub fn align_up(n: u64, step: u64) -> u64 {
+    if step == 0 {
+        return n
+    }
+    let r = n % step
+    if r == 0 {
+        n
+    } else {
+        n + step - r
+    }
+}
+
+/// Probes the candidate of kind `k` at `at`, growing the read window until the
+/// file is complete, invalid, cut off by end of image, or over the size limit.
+priv fn probe(at: u64, k: bloodcovery.core.carve.Kind, opts: Options, mut win: std.bytes.Bytes, mut bad: bloodcovery.core.source.BadMap) -> bloodcovery.core.carve.Measure needs { bloodcovery.core.source.RawDisk } {
+    let cap = k.max_size()
+    let cfg = bloodcovery.core.source.ReadConfig { sector: opts.sector, retries: opts.retries }
+    loop (want: u64 = std.num.min(opts.window, cap)) {
+        win.clear()
+        let got = bloodcovery.core.source.read_resilient(at, want, cfg, mut win, mut bad)
+        let m = k.measure(win.view_of())
+        if m is .NeedMore {
+            if got < want || want >= cap {
+                break .Invalid
+            }
+            continue(std.num.min(want * 2, cap))
+        }
+        break m
+    }
+}
+
+/// Writes `data` to a file at `path`.
+priv fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close(move out)?
+    std.sys.Fs.write_all(out, data)?
+}
+
+/// Scans `RawDisk` for `kinds` with optional live progress updates and cooperative cancellation.
+pub fn run_on_disk_with_progress(out_dir: str, opts: Options, kinds: [bloodcovery.core.carve.Kind], ctrl: Option<view bloodcovery.core.source.JobControl>) -> ScanResult needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    if !opts.dry_run {
+        std.sys.Fs.make_dir_all(out_dir)?
+    }
+    let disk_size = bloodcovery.core.source.RawDisk.size()?
+    let sec = if opts.sector == 0 { 512 } else { opts.sector }
+    let start = align_up(opts.start_offset, sec)
+    let end_limit = if opts.max_bytes == 0 || opts.max_bytes > disk_size - std.num.min(start, disk_size) {
+        disk_size
+    } else {
+        start + opts.max_bytes
+    }
+    let total_span = if end_limit > start { end_limit - start } else { 0 }
+    let cfg = bloodcovery.core.source.ReadConfig { sector: sec, retries: opts.retries }
+    let bad = bloodcovery.core.source.BadMap.new()
+    let found: Vec<Found> = []
+    let seen_hashes: Set<str> = Set.new()
+    let chunk = std.bytes.Bytes.with_capacity(opts.chunk)
+    let chunk_at: u64 = 0
+    let win = std.bytes.Bytes.with_capacity(opts.window)
+    let at = start
+    let last_report: u64 = 0
+    bloodcovery.core.source.report_progress(ctrl, "Carving firme", 0, total_span, 0, 0)
+    while at < end_limit {
+        if bloodcovery.core.source.is_job_cancelled(ctrl) {
+            break
+        }
+        // Keep at least 32 bytes past `at` in the chunk so every header signature fits.
+        if at + 32 > chunk_at + chunk.len() && chunk_at + chunk.len() < end_limit {
+            chunk.clear()
+            let read_len = std.num.min(opts.chunk, end_limit - at)
+            let _ = bloodcovery.core.source.read_resilient(at, read_len, cfg, mut chunk, mut bad)
+            chunk_at = at
+            bloodcovery.core.source.report_progress(ctrl, "Carving firme", at - start, total_span, found.len(), bad.total_bad_bytes)
+            last_report = at
+        }
+        let rel = at - chunk_at
+        if rel >= chunk.len() {
+            break
+        }
+        let next = at + sec
+        if bloodcovery.core.carve.detect(kinds, chunk.view_of(), rel) is .Some(k) {
+            if probe(at, k, opts, mut win, mut bad) is .Complete { len, sub } {
+                let data = win.view_range(0, len)
+                let hash = std.enc.hex_32(std.crypto.sha256(data))
+                let ext = bloodcovery.core.carve.ext_for(k, sub)
+                let name = "f${at / sec}.$ext"
+                let is_dup = opts.dedup && seen_hashes.contains(hash)
+                let status = if opts.dry_run {
+                    "dry_run"
+                } else if is_dup {
+                    "duplicate"
+                } else {
+                    save(std.path.join(out_dir, name), data)?
+                    "recovered"
+                }
+                seen_hashes.insert(hash.clone())
+                found.push(Found { kind: ext, offset: at, len, name, sha256: hash, source: "carve", status })
+                next = align_up(at + len, sec)
+                bloodcovery.core.source.report_progress(ctrl, "Carving firme", std.num.min(next, end_limit) - start, total_span, found.len(), bad.total_bad_bytes)
+                last_report = next
+            }
+        }
+        if at >= last_report + 262144 {
+            bloodcovery.core.source.report_progress(ctrl, "Carving firme", at - start, total_span, found.len(), bad.total_bad_bytes)
+            last_report = at
+        }
+        at = next
+    }
+    let scanned = if at > start { std.num.min(at, end_limit) - start } else { 0 }
+    bloodcovery.core.source.report_progress(ctrl, "Carving firme", scanned, total_span, found.len(), bad.total_bad_bytes)
+    ScanResult { files: found, bad_sectors: move bad.ranges, bytes_scanned: scanned }
+}
+
+/// Scans the provided read-only `RawDisk` for `kinds` and saves recovered files into `out_dir`.
+pub fn run_on_disk(out_dir: str, opts: Options, kinds: [bloodcovery.core.carve.Kind]) -> ScanResult needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
+    run_on_disk_with_progress(out_dir, opts, kinds, .None)?
+}
+
+/// Opens `src` strictly read-only and carves all matching files with optional progress/cancellation.
+pub fn run_with_progress(src: str, out_dir: str, opts: Options, kinds: [bloodcovery.core.carve.Kind], ctrl: Option<view bloodcovery.core.source.JobControl>) -> ScanResult needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(src, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let ov: Option<u64> = if opts.size_override > 0 { .Some(opts.size_override) } else { .None }
+    let total = bloodcovery.core.source.detect_size(fd, ov)?
+    let fd_ref: view std.os.Fd = fd
+    provide { bloodcovery.core.source.RawDisk.File(fd_ref, total) } {
+        run_on_disk_with_progress(out_dir, opts, kinds, ctrl)?
+    }
+}
+
+/// Opens `src` strictly read-only and carves all matching files into `out_dir`.
+pub fn run(src: str, out_dir: str, opts: Options, kinds: [bloodcovery.core.carve.Kind]) -> ScanResult needs { std.sys.Fs } fails { std.sys.IoError } {
+    run_with_progress(src, out_dir, opts, kinds, .None)?
+}

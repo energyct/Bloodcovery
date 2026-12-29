@@ -1,0 +1,63 @@
+/// RIFF carving: handles WAVE (`.wav`), AVI (`.avi`), and WebP (`.webp`).
+namespace bloodcovery.core.riff
+
+priv fn eq4(d: [u8], i: u64, b0: u8, b1: u8, b2: u8, b3: u8) -> bool {
+    i <= d.len() && d.len() - i >= 4 && d[i] == b0 && d[i + 1] == b1 && d[i + 2] == b2 && d[i + 3] == b3
+}
+
+priv fn form_subkind(d: [u8], at: u64) -> Option<bloodcovery.core.carve.SubKind> {
+    if eq4(d, at + 8, 0x57u8, 0x41u8, 0x56u8, 0x45u8) {
+        return .Some(.Wav)
+    }
+    if eq4(d, at + 8, 0x41u8, 0x56u8, 0x49u8, 0x20u8) {
+        return .Some(.Avi)
+    }
+    if eq4(d, at + 8, 0x57u8, 0x45u8, 0x42u8, 0x50u8) {
+        return .Some(.Webp)
+    }
+    .None
+}
+
+priv fn is_printable_fourcc(d: [u8], i: u64) -> bool {
+    for k in 0..4 {
+        let b = d[i + k]
+        if b < 0x20u8 || b > 0x7Eu8 {
+            return false
+        }
+    }
+    true
+}
+
+/// `RIFF` header followed by a WAVE, AVI, or WEBP form type.
+pub fn matches(d: [u8], at: u64) -> bool {
+    if at > d.len() || d.len() - at < 12 {
+        return false
+    }
+    eq4(d, at, 0x52u8, 0x49u8, 0x46u8, 0x46u8) && form_subkind(d, at).is_some()
+}
+
+/// Length and refined extension of the RIFF container starting at `d[0]`.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    if !matches(d, 0) {
+        return .Invalid
+    }
+    let .Some(sub) = form_subkind(d, 0) else {
+        return .Invalid
+    }
+    let body = bloodcovery.core.carve.le32(d, 4)
+    let max_sz = bloodcovery.core.carve.Kind.Riff.max_size()
+    if body < 4 || body > max_sz - 8 {
+        return .Invalid
+    }
+    let total = 8 + body
+    if d.len() < 16 {
+        return .NeedMore
+    }
+    if !is_printable_fourcc(d, 12) {
+        return .Invalid
+    }
+    if d.len() < total {
+        return .NeedMore
+    }
+    .Complete { len: total, sub }
+}

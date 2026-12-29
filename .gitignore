@@ -1,0 +1,14 @@
+.DS_Store
+Thumbs.db
+.vscode/
+build/
+dist/
+*.exe
+bloodcovery-linux-*
+*.img
+*.dd
+*.raw
+*.bin
+*.map.json
+.env
+.env*

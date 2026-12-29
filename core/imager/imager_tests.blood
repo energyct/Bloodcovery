@@ -1,0 +1,73 @@
+namespace bloodcovery.core.imager
+
+fn sample_disk(size: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(size)
+    for i in 0..size {
+        v.push(((i * 17 + 3) % 253).to_u8())
+    }
+    v
+}
+
+test "clone_disk copies a healthy image byte-for-byte with a map" {
+    provide { std.sys.MemFs } {
+        let data = sample_disk(4096)
+        std.sys.Fs.write("src.img", data)?
+        let rep = clone_disk("src.img", "dst.img", .Some("dst.map.json"), ImageOptions { block_size: 1024, sector: 512, retries: 1 })?
+        assert rep.total_bytes == 4096
+        assert rep.recovered_bytes == 4096
+        assert rep.bad_bytes == 0
+        assert rep.bad_ranges.len() == 0
+        assert std.sys.Fs.read("dst.img")? == data
+        assert std.sys.Fs.exists("dst.map.json")?
+    }
+}
+
+struct FailSector {
+    data: Vec<u8>,
+    bad_off: u64,
+    bad_len: u64,
+}
+
+layer bloodcovery.core.source.RawDisk.SingleBad(s: view FailSector): bloodcovery.core.source.RawDisk {
+    fn size() -> u64 {
+        s.data.len()
+    }
+
+    fn read_at(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let sz = s.data.len()
+        if at >= sz {
+            return 0
+        }
+        let want = std.num.min(len, sz - at)
+        if at < s.bad_off + s.bad_len && s.bad_off < at + want {
+            fail std.sys.IoError { kind: .Other { code: 5i32 }, path: "bad" }
+        }
+        into.push_bytes(s.data.view_of()[at..at + want])
+        want
+    }
+}
+
+test "clone_from_disk rescues healthy sectors around a bad sector in pass 2" {
+    provide { std.sys.MemFs } {
+        let data = sample_disk(4096)
+        let want = data.clone()
+        let disk = FailSector { data: move data, bad_off: 2560, bad_len: 512 }
+        let rep = provide { bloodcovery.core.source.RawDisk.SingleBad(disk) } {
+            clone_from_disk("src.img", "rescued.img", .None, ImageOptions { block_size: 2048, sector: 512, retries: 1 })?
+        }
+        assert rep.total_bytes == 4096
+        assert rep.recovered_bytes == 3584
+        assert rep.bad_bytes == 512
+        assert rep.bad_ranges.len() == 1
+        assert rep.bad_ranges[0] == bloodcovery.core.source.BadRange { offset: 2560, len: 512 }
+        let out = std.sys.Fs.read("rescued.img")?
+        assert out.len() == 4096
+        for i in 0..4096 {
+            if i >= 2560 && i < 3072 {
+                assert out[i] == 0u8
+            } else {
+                assert out[i] == want[i]
+            }
+        }
+    }
+}
