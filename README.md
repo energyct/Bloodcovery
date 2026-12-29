@@ -25,7 +25,7 @@
   </p>
 
   <br />
-  <img src="docs/screenshots/bloodcovery-demo.gif" alt="Bloodcovery Windows 11 Light Fluent GUI walkthrough" width="840" />
+  <img src="docs/screenshots/bloodcovery-walkthrough.gif" alt="Bloodcovery Windows 11 Light Fluent GUI walkthrough" width="840" />
 </div>
 
 ---
