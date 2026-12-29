@@ -21,7 +21,6 @@ concurrency:
 env:
   BLOOD_VERSION: "v0.0.26"
   BLOOD_LINUX_ARCHIVE: "blood-0.0.26-linux-x86_64.tar.gz"
-  BLOOD_WIN_ARCHIVE: "blood-0.0.26-windows-x86_64.zip"
 
 jobs:
   build-linux-x64:
@@ -70,58 +69,83 @@ jobs:
           path: dist/bloodcovery-linux-x64
 
   build-windows-x64:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Ensure LLVM clang.exe is installed
-        shell: pwsh
+      - name: Install Clang and LLD
         run: |
-          $ErrorActionPreference = 'Stop'
-          $clang = "C:\Program Files\LLVM\bin\clang.exe"
-          if (-not (Test-Path $clang)) {
-            choco install llvm -y --no-progress
-          }
-          if (-not (Test-Path $clang)) {
-            throw "LLVM clang.exe not found at $clang"
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
-          & $clang --version
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          clang --version
+          lld-link --version
 
       - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
-        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\blood-dl", "$env:RUNNER_TEMP\blood-dist" | Out-Null
-          $base = "https://github.com/anomalyco/blood/releases/download/$env:BLOOD_VERSION"
-          $zipPath = "$env:RUNNER_TEMP\blood-dl\$env:BLOOD_WIN_ARCHIVE"
-          $sumPath = "$env:RUNNER_TEMP\blood-dl\SHA256SUMS.txt"
-          Invoke-WebRequest -Uri "$base/$env:BLOOD_WIN_ARCHIVE" -OutFile $zipPath
-          Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -OutFile $sumPath
-          $line = (Get-Content $sumPath | Where-Object { $_ -match "  $([regex]::Escape($env:BLOOD_WIN_ARCHIVE))$" } | Select-Object -First 1)
-          if (-not $line) { throw "Missing checksum for $env:BLOOD_WIN_ARCHIVE" }
-          $expected = ($line -split "\s+")[0].ToLower()
-          $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
-          if ($expected -ne $actual) { throw "SHA-256 mismatch: expected $expected, got $actual" }
-          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\blood-dist" -Force
-          $bloodExe = Get-ChildItem -Path "$env:RUNNER_TEMP\blood-dist" -Recurse -Filter "blood.exe" | Select-Object -First 1
-          if (-not $bloodExe) { throw "blood.exe not found in archive" }
-          Add-Content -Path $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+          mkdir -p /tmp/blood-dl /tmp/blood-dist
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
+          cd /tmp/blood-dl
+          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
+          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          test -n "${BLOOD_BIN}"
+          echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
+          "${BLOOD_BIN}" --version
 
-      - name: Build Windows x64 GUI executable
-        shell: pwsh
+      - name: Cache xwin MSVC CRT and Windows SDK
+        uses: actions/cache@v4
+        with:
+          path: /tmp/xwin/sdk
+          key: xwin-0.10.0-vs17-sdk10.0.26100-x86_64-v1
+
+      - name: Setup xwin MSVC CRT and Windows SDK
+        run: .github/scripts/setup_xwin.sh /tmp/xwin/sdk
+
+      - name: Build and verify Windows x64 GUI executable
         env:
-          BLOOD_CC: "C:\\Program Files\\LLVM\\bin\\clang.exe"
+          BLOOD_CC: "${{ github.workspace }}/.github/scripts/x86_64-pc-windows-msvc-clang"
           BLOOD_CPU: "x86-64"
+          XWIN_SDK_DIR: "/tmp/xwin/sdk"
+          VCToolsInstallDir: "/tmp/xwin/sdk/crt"
+          WindowsSdkDir: "/tmp/xwin/sdk/sdk"
+          UniversalCRTSdkDir: "/tmp/xwin/sdk/sdk"
+          WindowsSDKVersion: "10.0.26100.0"
+          UCRTVersion: "10.0.26100.0"
+        run: |
+          mkdir -p dist
+          blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+          python3 .github/scripts/verify_win_pe.py dist/Bloodcovery-windows-x64.exe
+
+      - name: Upload Windows x64 executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodcovery-windows-x64
+          path: dist/Bloodcovery-windows-x64.exe
+
+  package-windows-installer:
+    needs: [build-windows-x64]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows x64 executable artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: bloodcovery-windows-x64
+          path: dist
+
+      - name: Verify executable artifact exists
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+          if (-not (Test-Path "dist\Bloodcovery-windows-x64.exe")) {
+            throw "Missing dist\Bloodcovery-windows-x64.exe"
+          }
 
       - name: Build Windows multi-language installer (Inno Setup)
         shell: pwsh
@@ -134,21 +158,25 @@ jobs:
           if (-not (Test-Path $iscc)) {
             throw "Inno Setup compiler not found at $iscc"
           }
+          & $iscc /? | Select-Object -First 2
           & $iscc installer\Bloodcovery.iss
           if (-not (Test-Path "dist\Bloodcovery-Setup-x64.exe")) {
             throw "Installer was not generated"
           }
+          $size = (Get-Item "dist\Bloodcovery-Setup-x64.exe").Length
+          if ($size -le 102400) {
+            throw "Installer size unexpectedly small: $size bytes"
+          }
+          Write-Host "INSTALLER_OK dist\Bloodcovery-Setup-x64.exe ($size bytes)"
 
-      - name: Upload Windows artifacts
+      - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-x64-binaries
-          path: |
-            dist/Bloodcovery-windows-x64.exe
-            dist/Bloodcovery-Setup-x64.exe
+          name: bloodcovery-windows-installer
+          path: dist/Bloodcovery-Setup-x64.exe
 
   publish:
-    needs: [build-linux-x64, build-windows-x64]
+    needs: [build-linux-x64, build-windows-x64, package-windows-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -172,7 +200,14 @@ jobs:
           fi
           cd release-assets
           chmod +x bloodcovery-linux-x64
-          sha256sum Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64 > SHA256SUMS.txt
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release download "${TAG}" -p "bloodcovery-linux-arm64" -D . 2>/dev/null || true
+          fi
+          CHECKSUM_FILES=(Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64)
+          if [ -f bloodcovery-linux-arm64 ]; then
+            CHECKSUM_FILES+=(bloodcovery-linux-arm64)
+          fi
+          sha256sum "${CHECKSUM_FILES[@]}" > SHA256SUMS.txt
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt --clobber
           else

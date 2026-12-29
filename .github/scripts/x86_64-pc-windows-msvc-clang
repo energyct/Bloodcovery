@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CLANG_BIN="${BLOOD_REAL_CLANG:-/usr/bin/clang}"
+XWIN_DIR="${XWIN_SDK_DIR:-/tmp/xwin/sdk}"
+
+has_c=0
+has_no_link=0
+has_version=0
+for arg in "$@"; do
+  case "$arg" in
+    -c|-E|-S|-M|-MM|-fsyntax-only) has_no_link=1 ;;
+    -v|--version) has_version=1 ;;
+    *.c|*.m|*.cc|*.cpp) has_c=1 ;;
+  esac
+done
+
+if [ "$has_version" -eq 1 ]; then
+  exec "$CLANG_BIN" "$@"
+fi
+
+extra=()
+if [ "$has_no_link" -eq 1 ] && [ "$has_c" -eq 1 ]; then
+  extra=(
+    -isystem "$XWIN_DIR/crt/include"
+    -isystem "$XWIN_DIR/sdk/include/ucrt"
+    -isystem "$XWIN_DIR/sdk/include/um"
+    -isystem "$XWIN_DIR/sdk/include/shared"
+    -Wno-pragma-pack
+    -Wno-ignored-attributes
+    -Wno-nonportable-include-path
+  )
+elif [ "$has_no_link" -eq 1 ]; then
+  exec "$CLANG_BIN" "$@"
+else
+  extra=(
+    "-Wl,/libpath:$XWIN_DIR/crt/lib/x86_64"
+    "-Wl,/libpath:$XWIN_DIR/sdk/lib/ucrt/x86_64"
+    "-Wl,/libpath:$XWIN_DIR/sdk/lib/um/x86_64"
+  )
+fi
+
+before=()
+after=()
+seen_dd=0
+for arg in "$@"; do
+  if [ "$seen_dd" -eq 0 ] && [ "$arg" = "--" ]; then
+    seen_dd=1
+    after+=("$arg")
+  elif [ "$seen_dd" -eq 1 ]; then
+    after+=("$arg")
+  else
+    before+=("$arg")
+  fi
+done
+
+exec "$CLANG_BIN" "${before[@]}" "${extra[@]}" "${after[@]}"

@@ -113,3 +113,54 @@ jobs:
           mkdir -p dist
           blood build bloodcovery.main --release -o dist/bloodcovery-linux-x64
           ./dist/bloodcovery-linux-x64 --help
+
+  build-windows-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          clang --version
+          lld-link --version
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: |
+          mkdir -p /tmp/blood-dl /tmp/blood-dist
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
+          cd /tmp/blood-dl
+          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
+          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          test -n "${BLOOD_BIN}"
+          echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
+          "${BLOOD_BIN}" --version
+
+      - name: Cache xwin MSVC CRT and Windows SDK
+        uses: actions/cache@v4
+        with:
+          path: /tmp/xwin/sdk
+          key: xwin-0.10.0-vs17-sdk10.0.26100-x86_64-v1
+
+      - name: Setup xwin MSVC CRT and Windows SDK
+        run: .github/scripts/setup_xwin.sh /tmp/xwin/sdk
+
+      - name: Build and verify Windows x64 GUI executable
+        env:
+          BLOOD_CC: "${{ github.workspace }}/.github/scripts/x86_64-pc-windows-msvc-clang"
+          BLOOD_CPU: "x86-64"
+          XWIN_SDK_DIR: "/tmp/xwin/sdk"
+          VCToolsInstallDir: "/tmp/xwin/sdk/crt"
+          WindowsSdkDir: "/tmp/xwin/sdk/sdk"
+          UniversalCRTSdkDir: "/tmp/xwin/sdk/sdk"
+          WindowsSDKVersion: "10.0.26100.0"
+          UCRTVersion: "10.0.26100.0"
+        run: |
+          mkdir -p dist
+          blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+          python3 .github/scripts/verify_win_pe.py dist/Bloodcovery-windows-x64.exe
