@@ -5,8 +5,8 @@
 [Setup]
 AppId={{9B7E42B1-7D24-4A6A-9E3A-6D8C0B4E1A22}
 AppName=Bloodcovery
-AppVersion=0.2.0
-AppVerName=Bloodcovery 0.2.0
+AppVersion=0.2.1
+AppVerName=Bloodcovery 0.2.1
 AppPublisher=Bloodcovery Project
 AppPublisherURL=https://github.com/energyct/Bloodcovery
 AppSupportURL=https://github.com/energyct/Bloodcovery/issues

@@ -4,7 +4,7 @@ All notable changes to **Bloodcovery** (data recovery, damaged-disk imaging, and
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-29
 
 ### Security
 - Hardened `check_safe_output` with lexical path canonicalization (`canonicalize_lex`), Windows extended-length/NT prefix parsing (`\\.\`, `\\?\`, `\??\`), physical drive detection, Linux whole-disk vs. partition base matching, and non-ASCII UTF-8 preservation.
@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **Core recovery & forensic accuracy**: fixed ext4 `guess_ext` output (`".${k.ext()}"`), NTFS negative `spc_raw` cluster size decoding and resident/compressed/encrypted handling, cancelled Pass-2 clone bad-sector accounting and `.map.json` export (`cancelled: true`), MP4/MP3 boundary `.NeedMore` + `finalize_eof`, `gzip` step size, `BadMap.merge_from` across undelete and carving, collision-safe saves (`_1`..`_9999`), lossy XML escaping in DFXML (`<bloodcovery:cancelled>`, `<bloodcovery:dry_run>`), and CLI upfront `--format`/`--fs`/`--partition`/`--map` validation plus terminal output sanitization.
 - **GUI, accessibility & i18n**: fixed dry-run status reporting (`msg_recover_dry_ok`, `"warn"` banner, results warning note), `last_export_dfxml` coupling, busy guards on mutation actions, `SourceChanged` handling, worker channel disconnect recovery, UTF-8 search lowering, language picker cancel (`CancelLanguagePicker`), WCAG 2.2 AA contrast for borders/switches/progress track/danger pressed state, `banner` close hit target, and grammar/terminology across ES/FR/DE/IT/PT/RU/TR.
-- Updated `bug_report.yml` version placeholder to `v0.2.0` and expanded `.gitignore` secret/scratch patterns.
+- Updated `bug_report.yml` version placeholder to `v0.2.1` and expanded `.gitignore` secret/scratch patterns.
 
 ### Added
 - Expanded headless test suite to **54 tests** covering path-safety canonicalization, `BadMap.overlaps`/`merge_from`, cancelled Pass-2 imaging maps, ext4/NTFS/FAT32/sanitizer regressions, MP4/MP3 EOF finalization, zero scanner options, DFXML flags, CLI upfront validation, GUI `SourceChanged` busy guards, UTF-8 search, dry-run/DFXML decoupling, language picker cancellation, and 8-language `ui.lint_layout` / WCAG contrast checks across `warn`/`danger` banners, dry-run, and semantic badges.

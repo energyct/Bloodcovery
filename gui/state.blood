@@ -3,7 +3,7 @@ namespace bloodcovery.gui
 
 /// Canonical GUI version matching `gui/package.blood`.
 pub fn app_version() -> str {
-    "0.2.0"
+    "0.2.1"
 }
 
 /// Top-level navigation tabs in the left sidebar.

@@ -20,7 +20,7 @@ test "cli help and version succeed" {
     }
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         assert dispatch(["--version"]) == 0
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("0.2.0")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("0.2.1")
     }
 }
 
