@@ -166,16 +166,16 @@ test "check_safe_output blocks identical, nested, and same-drive paths" {
 test "JobControl tracks progress and preserves cancel flag" {
     let c = JobControl.new()
     let worker = c.share()
-    worker.update("Scansione", 1024, 4096, 2, 0)
+    worker.update("Scanning", 1024, 4096, 2, 0)
     let s1 = c.snapshot()
-    assert s1.phase == "Scansione"
+    assert s1.phase == "Scanning"
     assert s1.done_bytes == 1024
     assert s1.total_bytes == 4096
     assert s1.files_found == 2
     assert !s1.cancelled
     c.cancel()
     assert worker.is_cancelled()
-    worker.update("Scansione", 2048, 4096, 3, 512)
+    worker.update("Scanning", 2048, 4096, 3, 512)
     let s2 = c.snapshot()
     assert s2.cancelled
     assert s2.done_bytes == 2048

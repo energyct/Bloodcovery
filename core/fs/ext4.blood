@@ -214,7 +214,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
     }
     let deleted_names: Map<u64, str> = Map.new()
     let max_groups = std.num.min(s.groups, 4096)
-    bloodcovery.core.source.report_progress(ctrl, "Scansione directory ext4", 0, max_groups, 0, bad.total_bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, "Scanning ext4 directories", 0, max_groups, 0, bad.total_bad_bytes)
 
     // Pass 1: scan live directories to recover deleted filenames from slack space.
     for g in 0..max_groups {
@@ -249,7 +249,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 }
             }
         }
-        bloodcovery.core.source.report_progress(ctrl, "Scansione directory ext4", g + 1, max_groups, 0, bad.total_bad_bytes)
+        bloodcovery.core.source.report_progress(ctrl, "Scanning ext4 directories", g + 1, max_groups, 0, bad.total_bad_bytes)
     }
 
     // Pass 2: recover deleted regular file inodes.
@@ -317,7 +317,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 })
             }
         }
-        bloodcovery.core.source.report_progress(ctrl, "Scansione inode ext4", g + 1, max_groups, entries.len(), bad.total_bad_bytes)
+        bloodcovery.core.source.report_progress(ctrl, "Scanning ext4 inodes", g + 1, max_groups, entries.len(), bad.total_bad_bytes)
     }
     entries
 }

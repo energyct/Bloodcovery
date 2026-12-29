@@ -1,0 +1,587 @@
+/// Localization engine for Bloodcovery GUI (8 languages, native English default).
+namespace bloodcovery.gui
+
+/// Supported UI languages (matches Inno Setup 6 built-in `[Languages]`).
+@derive(Copy, Eq, Show)
+pub enum Lang {
+    En,
+    Es,
+    Fr,
+    De,
+    It,
+    Pt,
+    Ru,
+    Tr,
+}
+
+/// Ordered list of all supported UI languages.
+pub fn all_langs() -> [Lang; 8] {
+    [.En, .Es, .Fr, .De, .It, .Pt, .Ru, .Tr]
+}
+
+/// ISO 639-1 lowercase code saved to `settings.json` and passed by the Windows installer.
+pub fn lang_code(l: Lang) -> str {
+    match l {
+        .En => "en",
+        .Es => "es",
+        .Fr => "fr",
+        .De => "de",
+        .It => "it",
+        .Pt => "pt",
+        .Ru => "ru",
+        .Tr => "tr",
+    }
+}
+
+/// Uppercase short code shown inside language picker chips and sidebar switcher.
+pub fn lang_badge(l: Lang) -> str {
+    match l {
+        .En => "EN",
+        .Es => "ES",
+        .Fr => "FR",
+        .De => "DE",
+        .It => "IT",
+        .Pt => "PT",
+        .Ru => "RU",
+        .Tr => "TR",
+    }
+}
+
+/// Native endonym displayed in the language selector.
+pub fn lang_native_name(l: Lang) -> str {
+    match l {
+        .En => "English",
+        .Es => "Español",
+        .Fr => "Français",
+        .De => "Deutsch",
+        .It => "Italiano",
+        .Pt => "Português",
+        .Ru => "Русский",
+        .Tr => "Türkçe",
+    }
+}
+
+/// Parses an ISO language code or locale tag (e.g. `"es"`, `"pt-BR"`, `"de_DE"`, `"RU"`).
+pub fn parse_lang_code(raw: str) -> Option<Lang> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let bs: [u8] = trimmed
+    let pref = ""
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b == '-' || b == '_' {
+            break
+        }
+        if b >= 0x41u8 && b <= 0x5Au8 {
+            pref.push_byte(b + 32u8)
+        } else if b < 0x80u8 {
+            pref.push_byte(b)
+        } else {
+            return .None
+        }
+    }
+    if pref == "en" {
+        .Some(.En)
+    } else if pref == "es" {
+        .Some(.Es)
+    } else if pref == "fr" {
+        .Some(.Fr)
+    } else if pref == "de" {
+        .Some(.De)
+    } else if pref == "it" {
+        .Some(.It)
+    } else if pref == "pt" {
+        .Some(.Pt)
+    } else if pref == "ru" {
+        .Some(.Ru)
+    } else if pref == "tr" {
+        .Some(.Tr)
+    } else {
+        .None
+    }
+}
+
+/// Complete localized UI copy table for one language.
+pub struct UiStrings {
+    pub brand_sub: str,
+    pub nav_source: str,
+    pub nav_recover: str,
+    pub nav_image: str,
+    pub nav_results: str,
+    pub safety_title: str,
+    pub safety_body: str,
+    pub lang_btn: str,
+    pub lang_setup_title: str,
+    pub lang_setup_sub: str,
+    pub lang_continue: str,
+    pub btn_close: str,
+    pub btn_cancel: str,
+    pub processing: str,
+    pub files_found: str,
+    pub bad_sectors: str,
+    pub src_title: str,
+    pub src_sub: str,
+    pub src_card_title: str,
+    pub src_placeholder: str,
+    pub btn_browse_img: str,
+    pub quick_access: str,
+    pub btn_inspect: str,
+    pub size_label: str,
+    pub part_card_title: str,
+    pub part_all: str,
+    pub part_empty_after: str,
+    pub part_empty_before: str,
+    pub col_scheme: str,
+    pub col_fs: str,
+    pub col_offset: str,
+    pub col_size: str,
+    pub col_label: str,
+    pub rec_title: str,
+    pub rec_sub: str,
+    pub rec_mode_title: str,
+    pub mode_full: str,
+    pub mode_undel: str,
+    pub mode_carve: str,
+    pub part_all_note: str,
+    pub dst_card_title: str,
+    pub dst_placeholder: str,
+    pub btn_choose_dir: str,
+    pub opt_title: str,
+    pub fmt_images: str,
+    pub fmt_archives: str,
+    pub fmt_media: str,
+    pub sw_dedup: str,
+    pub sw_dry: str,
+    pub sw_dfxml: str,
+    pub retries_label: str,
+    pub btn_start_rec: str,
+    pub img_title: str,
+    pub img_sub: str,
+    pub img_dst_title: str,
+    pub img_cur_src: str,
+    pub img_not_set: str,
+    pub img_placeholder: str,
+    pub btn_save_img: str,
+    pub img_params_title: str,
+    pub img_pass1: str,
+    pub img_pass2: str,
+    pub btn_start_img: str,
+    pub btn_use_clone: str,
+    pub res_title: str,
+    pub res_sub: str,
+    pub stat_files: str,
+    pub stat_scanned: str,
+    pub stat_bad: str,
+    pub stat_report: str,
+    pub flt_all: str,
+    pub flt_undel: str,
+    pub flt_carve: str,
+    pub search_placeholder: str,
+    pub btn_open_dir: str,
+    pub btn_open_json: str,
+    pub btn_open_dfxml: str,
+    pub btn_new_scan: str,
+    pub res_empty: str,
+    pub col_method: str,
+    pub col_path: str,
+    pub col_confidence: str,
+    pub dlg_open_img: str,
+    pub dlg_pick_dir: str,
+    pub dlg_save_img: str,
+}
+
+/// Returns the localized UI copy table for `l`.
+pub fn ui_strings(l: Lang) -> UiStrings {
+    match l {
+        .En => strings_en(),
+        .Es => strings_es(),
+        .Fr => strings_fr(),
+        .De => strings_de(),
+        .It => strings_it(),
+        .Pt => strings_pt(),
+        .Ru => strings_ru(),
+        .Tr => strings_tr(),
+    }
+}
+
+/// Translates canonical English progress phases emitted by `core/` and `worker.blood`.
+pub fn translate_phase(l: Lang, raw: str) -> str {
+    if raw.is_empty() || l is .En {
+        return raw.clone()
+    }
+    if raw == "Starting..." {
+        return match l {
+            .Es => "Iniciando...", .Fr => "Démarrage...", .De => "Startet...",
+            .It => "Avvio...", .Pt => "Iniciando...", .Ru => "Запуск...",
+            .Tr => "Başlatılıyor...", _ => raw.clone(),
+        }
+    }
+    if raw == "Starting inspection..." || raw == "Opening source read-only..." {
+        return match l {
+            .Es => "Abriendo origen en solo lectura...", .Fr => "Ouverture en lecture seule...",
+            .De => "Quelle schreibgeschützt öffnen...", .It => "Apertura sorgente in sola lettura...",
+            .Pt => "Abrindo origem em somente leitura...", .Ru => "Открытие источника (чтение)...",
+            .Tr => "Kaynak salt okunur açılıyor...", _ => raw.clone(),
+        }
+    }
+    if raw == "Starting recovery..." {
+        return match l {
+            .Es => "Iniciando recuperación...", .Fr => "Démarrage de la récupération...",
+            .De => "Wiederherstellung startet...", .It => "Avvio recupero...",
+            .Pt => "Iniciando recuperação...", .Ru => "Запуск восстановления...",
+            .Tr => "Kurtarma başlatılıyor...", _ => raw.clone(),
+        }
+    }
+    if raw == "Starting cloning..." || raw == "Cloning (pass 1)" {
+        return match l {
+            .Es => "Clonando (pasada 1)", .Fr => "Clonage (passe 1)", .De => "Klonen (Durchlauf 1)",
+            .It => "Clonazione (passata 1)", .Pt => "Clonando (passo 1)", .Ru => "Клонирование (проход 1)",
+            .Tr => "Klonlanıyor (1. geçiş)", _ => raw.clone(),
+        }
+    }
+    if raw == "Sector recovery (pass 2)" {
+        return match l {
+            .Es => "Recuperando sectores (pasada 2)", .Fr => "Secteurs endommagés (passe 2)",
+            .De => "Sektoren retten (Durchlauf 2)", .It => "Recupero settori (passata 2)",
+            .Pt => "Recuperando setores (passo 2)", .Ru => "Восстановление секторов (2)",
+            .Tr => "Sektör kurtarma (2. geçiş)", _ => raw.clone(),
+        }
+    }
+    if raw == "Completed" {
+        return match l {
+            .Es => "Completado", .Fr => "Terminé", .De => "Abgeschlossen",
+            .It => "Completato", .Pt => "Concluído", .Ru => "Завершено",
+            .Tr => "Tamamlandı", _ => raw.clone(),
+        }
+    }
+    if raw == "Carving signatures" {
+        return match l {
+            .Es => "Carving de firmas", .Fr => "Carving par signatures", .De => "Signatur-Carving",
+            .It => "Carving firme", .Pt => "Carving de assinaturas", .Ru => "Поиск по сигнатурам",
+            .Tr => "İmza tarama (carving)", _ => raw.clone(),
+        }
+    }
+    if raw == "Scanning NTFS ($$MFT)" {
+        return match l {
+            .Es => "Escaneando NTFS ($$MFT)", .Fr => "Analyse NTFS ($$MFT)", .De => "NTFS-Scan ($$MFT)",
+            .It => "Scansione NTFS ($$MFT)", .Pt => "Verificando NTFS ($$MFT)", .Ru => "Сканирование NTFS ($$MFT)",
+            .Tr => "NTFS taranıyor ($$MFT)", _ => raw.clone(),
+        }
+    }
+    if raw == "Extracting NTFS" {
+        return match l {
+            .Es => "Extrayendo NTFS", .Fr => "Extraction NTFS", .De => "NTFS extrahieren",
+            .It => "Estrazione NTFS", .Pt => "Extraindo NTFS", .Ru => "Извлечение NTFS",
+            .Tr => "NTFS çıkarılıyor", _ => raw.clone(),
+        }
+    }
+    if raw == "Scanning FAT32" {
+        return match l {
+            .Es => "Escaneando FAT32", .Fr => "Analyse FAT32", .De => "FAT32-Scan",
+            .It => "Scansione FAT32", .Pt => "Verificando FAT32", .Ru => "Сканирование FAT32",
+            .Tr => "FAT32 taranıyor", _ => raw.clone(),
+        }
+    }
+    if raw == "Scanning ext4 directories" {
+        return match l {
+            .Es => "Escaneando directorios ext4", .Fr => "Analyse dossiers ext4", .De => "ext4-Verzeichnisse",
+            .It => "Scansione directory ext4", .Pt => "Verificando diretórios ext4", .Ru => "Каталоги ext4",
+            .Tr => "ext4 dizinleri", _ => raw.clone(),
+        }
+    }
+    if raw == "Scanning ext4 inodes" {
+        return match l {
+            .Es => "Escaneando inodos ext4", .Fr => "Analyse inodes ext4", .De => "ext4-Inodes",
+            .It => "Scansione inode ext4", .Pt => "Verificando inodes ext4", .Ru => "Иноды ext4",
+            .Tr => "ext4 inode'ları", _ => raw.clone(),
+        }
+    }
+    raw.clone()
+}
+
+pub fn msg_unsafe_path(l: Lang, detail: str) -> str {
+    match l {
+        .En => "Unsafe path: $detail. Choose a different drive than the source.",
+        .Es => "Ruta insegura: $detail. Elige otra unidad distinta del origen.",
+        .Fr => "Chemin non sûr : $detail. Choisissez un autre disque que la source.",
+        .De => "Unsicherer Pfad: $detail. Wählen Sie ein anderes Laufwerk.",
+        .It => "Percorso non sicuro: $detail. Scegli un disco diverso dall'origine.",
+        .Pt => "Caminho inseguro: $detail. Escolha uma unidade diferente da origem.",
+        .Ru => "Небезопасный путь: $detail. Выберите другой диск.",
+        .Tr => "Güvensiz yol: $detail. Kaynaktan farklı bir sürücü seçin.",
+    }
+}
+
+pub fn msg_inspect_ok(l: Lang, size_txt: str, count: u64) -> str {
+    match l {
+        .En => "Inspection complete ($size_txt): $count volume(s) detected.",
+        .Es => "Inspección completa ($size_txt): $count volumen(es) detectado(s).",
+        .Fr => "Analyse terminée ($size_txt) : $count volume(s) détecté(s).",
+        .De => "Prüfung abgeschlossen ($size_txt): $count Volume(s) erkannt.",
+        .It => "Ispezione completata ($size_txt): $count volume/i rilevato/i.",
+        .Pt => "Inspeção concluída ($size_txt): $count volume(s) detectado(s).",
+        .Ru => "Проверка завершена ($size_txt): найдено томов — $count.",
+        .Tr => "İnceleme tamamlandı ($size_txt): $count bölüm bulundu.",
+    }
+}
+
+pub fn msg_inspect_empty(l: Lang, size_txt: str) -> str {
+    match l {
+        .En => "Inspection complete ($size_txt): no GPT/MBR partitions found. Use raw carving.",
+        .Es => "Inspección completa ($size_txt): sin particiones GPT/MBR. Usa carving.",
+        .Fr => "Analyse terminée ($size_txt) : aucune partition GPT/MBR. Utilisez le carving.",
+        .De => "Prüfung abgeschlossen ($size_txt): keine GPT/MBR-Partition. Carving nutzen.",
+        .It => "Ispezione completata ($size_txt): nessuna partizione GPT/MBR. Usa carving.",
+        .Pt => "Inspeção concluída ($size_txt): sem partições GPT/MBR. Use carving.",
+        .Ru => "Проверка завершена ($size_txt): разделы GPT/MBR не найдены. Используйте carving.",
+        .Tr => "İnceleme tamamlandı ($size_txt): GPT/MBR bölümü yok. Ham carving kullanın.",
+    }
+}
+
+pub fn msg_inspect_err(l: Lang, err: str) -> str {
+    match l {
+        .En => "Inspection error: $err",
+        .Es => "Error de inspección: $err",
+        .Fr => "Erreur d'analyse : $err",
+        .De => "Prüffehler: $err",
+        .It => "Errore durante l'ispezione: $err",
+        .Pt => "Erro de inspeção: $err",
+        .Ru => "Ошибка проверки: $err",
+        .Tr => "İnceleme hatası: $err",
+    }
+}
+
+pub fn msg_recover_ok(l: Lang, count: u64, scanned_txt: str) -> str {
+    match l {
+        .En => "Recovery complete: $count file(s) processed across $scanned_txt.",
+        .Es => "Recuperación completa: $count archivo(s) en $scanned_txt.",
+        .Fr => "Récupération terminée : $count fichier(s) sur $scanned_txt.",
+        .De => "Wiederherstellung fertig: $count Datei(en) aus $scanned_txt.",
+        .It => "Recupero completato: $count file elaborati su $scanned_txt.",
+        .Pt => "Recuperação concluída: $count arquivo(s) em $scanned_txt.",
+        .Ru => "Восстановление завершено: $count файл(ов) из $scanned_txt.",
+        .Tr => "Kurtarma tamamlandı: $scanned_txt içinden $count dosya işlendi.",
+    }
+}
+
+pub fn msg_recover_cancelled(l: Lang, count: u64) -> str {
+    match l {
+        .En => "Operation cancelled. Showing $count file(s) found before stopping.",
+        .Es => "Operación cancelada. Mostrando $count archivo(s) hallados.",
+        .Fr => "Opération annulée. $count fichier(s) trouvés avant l'arrêt.",
+        .De => "Vorgang abgebrochen. $count Datei(en) vor Stopp gefunden.",
+        .It => "Operazione annullata. Mostrati $count file trovati prima dell'interruzione.",
+        .Pt => "Operação cancelada. Exibindo $count arquivo(s) encontrados.",
+        .Ru => "Операция отменена. Найдено файлов до остановки: $count.",
+        .Tr => "İşlem iptal edildi. Durmadan önce $count dosya bulundu.",
+    }
+}
+
+pub fn msg_recover_err(l: Lang, err: str) -> str {
+    match l {
+        .En => "Recovery error: $err",
+        .Es => "Error de recuperación: $err",
+        .Fr => "Erreur de récupération : $err",
+        .De => "Wiederherstellungsfehler: $err",
+        .It => "Errore durante il recupero: $err",
+        .Pt => "Erro de recuperação: $err",
+        .Ru => "Ошибка восстановления: $err",
+        .Tr => "Kurtarma hatası: $err",
+    }
+}
+
+pub fn msg_image_ok(l: Lang, total_txt: str, dest: str) -> str {
+    match l {
+        .En => "Clone complete with zero errors ($total_txt). Saved to '$dest'.",
+        .Es => "Clonación sin errores ($total_txt). Guardada en '$dest'.",
+        .Fr => "Clonage réussi ($total_txt). Enregistré dans '$dest'.",
+        .De => "Klonen fehlerfrei fertig ($total_txt). Gespeichert in '$dest'.",
+        .It => "Clonazione completata ($total_txt). Immagine pronta in '$dest'.",
+        .Pt => "Clonagem sem erros ($total_txt). Salva em '$dest'.",
+        .Ru => "Клонирование завершено без ошибок ($total_txt): '$dest'.",
+        .Tr => "Klonlama hatasız tamamlandı ($total_txt): '$dest'.",
+    }
+}
+
+pub fn msg_image_warn(l: Lang, bad_txt: str, dest: str) -> str {
+    match l {
+        .En => "Clone complete with $bad_txt unreadable. Saved to '$dest'.",
+        .Es => "Clonación completa con $bad_txt ilegibles. En '$dest'.",
+        .Fr => "Clonage terminé avec $bad_txt illisibles. Dans '$dest'.",
+        .De => "Klonen fertig mit $bad_txt fehlerhaft. In '$dest'.",
+        .It => "Clonazione completata con $bad_txt danneggiati. In '$dest'.",
+        .Pt => "Clonagem concluída com $bad_txt ilegíveis. Em '$dest'.",
+        .Ru => "Клонирование завершено ($bad_txt нечитаемо): '$dest'.",
+        .Tr => "Klonlama tamamlandı ($bad_txt okunamadı): '$dest'.",
+    }
+}
+
+pub fn msg_image_cancelled(l: Lang, done_txt: str, total_txt: str) -> str {
+    match l {
+        .En => "Cloning cancelled: saved $done_txt of $total_txt.",
+        .Es => "Clonación cancelada: $done_txt de $total_txt guardados.",
+        .Fr => "Clonage annulé : $done_txt sur $total_txt enregistrés.",
+        .De => "Klonen abgebrochen: $done_txt von $total_txt gesichert.",
+        .It => "Clonazione interrotta: salvati $done_txt su $total_txt.",
+        .Pt => "Clonagem cancelada: $done_txt de $total_txt salvos.",
+        .Ru => "Клонирование отменено: сохранено $done_txt из $total_txt.",
+        .Tr => "Klonlama iptal edildi: $done_txt / $total_txt kaydedildi.",
+    }
+}
+
+pub fn msg_image_err(l: Lang, err: str) -> str {
+    match l {
+        .En => "Cloning error: $err",
+        .Es => "Error de clonación: $err",
+        .Fr => "Erreur de clonage : $err",
+        .De => "Klonfehler: $err",
+        .It => "Errore durante la clonazione: $err",
+        .Pt => "Erro de clonagem: $err",
+        .Ru => "Ошибка клонирования: $err",
+        .Tr => "Klonlama hatası: $err",
+    }
+}
+
+pub fn msg_partition_selected(l: Lang, idx: i64) -> str {
+    match l {
+        .En => "Selected partition: #$idx (change in Source & Partitions).",
+        .Es => "Partición seleccionada: #$idx (cambiar en Origen).",
+        .Fr => "Partition sélectionnée : #$idx (modifier dans Source).",
+        .De => "Ausgewählte Partition: #$idx (in Quelle ändern).",
+        .It => "Partizione selezionata: #$idx (modifica in Origine).",
+        .Pt => "Partição selecionada: #$idx (alterar em Origem).",
+        .Ru => "Выбранный раздел: #$idx (изменить в Источнике).",
+        .Tr => "Seçili bölüm: #$idx (Kaynak sekmesinde değiştir).",
+    }
+}
+
+pub fn msg_results_truncated(l: Lang, shown: u64, total: u64) -> str {
+    match l {
+        .En => "Showing first $shown of $total files. Filter above or open report.json.",
+        .Es => "Mostrando $shown de $total archivos. Filtra o abre report.json.",
+        .Fr => "$shown premiers fichiers sur $total. Filtrez ou ouvrez report.json.",
+        .De => "Zeige $shown von $total Dateien. Filtern oder report.json öffnen.",
+        .It => "Mostrati i primi $shown di $total file. Filtra o apri report.json.",
+        .Pt => "Mostrando $shown de $total arquivos. Filtre ou abra report.json.",
+        .Ru => "Показаны первые $shown из $total. Фильтруйте или откройте report.json.",
+        .Tr => "Toplam $total dosyadan ilk $shown gösteriliyor. Filtreleyin veya report.json açın.",
+    }
+}
+
+pub fn msg_missing_paths(l: Lang, for_image: bool) -> str {
+    if for_image {
+        return match l {
+            .En => "Set both the source and the destination image path.",
+            .Es => "Indica el origen y la ruta de la imagen de destino.",
+            .Fr => "Définissez la source et le chemin de l'image cible.",
+            .De => "Bitte Quelle und Ziel-Abbildpfad angeben.",
+            .It => "Imposta sia l'origine sia il percorso del file immagine.",
+            .Pt => "Defina a origem e o caminho da imagem de destino.",
+            .Ru => "Укажите источник и путь к файлу образа.",
+            .Tr => "Hem kaynağı hem de hedef imaj yolunu belirtin.",
+        }
+    }
+    match l {
+        .En => "Set both the source and the destination folder.",
+        .Es => "Indica tanto el origen como la carpeta de destino.",
+        .Fr => "Définissez la source et le dossier de destination.",
+        .De => "Bitte Quelle und Zielordner angeben.",
+        .It => "Imposta sia l'origine sia la cartella di destinazione.",
+        .Pt => "Defina a origem e a pasta de destino.",
+        .Ru => "Укажите источник и папку назначения.",
+        .Tr => "Hem kaynağı hem de hedef klasörü belirtin.",
+    }
+}
+
+pub fn msg_select_format(l: Lang) -> str {
+    match l {
+        .En => "Select at least one format group for carving.",
+        .Es => "Selecciona al menos un grupo de formatos para carving.",
+        .Fr => "Sélectionnez au moins un format pour le carving.",
+        .De => "Mindestens eine Formatgruppe für Carving wählen.",
+        .It => "Seleziona almeno un formato per il carving.",
+        .Pt => "Selecione pelo menos um formato para carving.",
+        .Ru => "Выберите хотя бы одну группу форматов.",
+        .Tr => "Carving için en az bir format grubu seçin.",
+    }
+}
+
+pub fn msg_cloned_as_source(l: Lang) -> str {
+    match l {
+        .En => "Cloned image set as the active recovery source.",
+        .Es => "Imagen clonada establecida como nuevo origen.",
+        .Fr => "Image clonée définie comme source de récupération.",
+        .De => "Geklontes Abbild als neue Quelle gesetzt.",
+        .It => "Immagine clonata impostata come nuova sorgente.",
+        .Pt => "Imagem clonada definida como nova origem.",
+        .Ru => "Клонированный образ выбран как источник.",
+        .Tr => "Klonlanan imaj yeni kurtarma kaynağı olarak ayarlandı.",
+    }
+}
+
+pub fn msg_cancel_requested(l: Lang) -> str {
+    match l {
+        .En => "Cancellation requested, stopping operation...",
+        .Es => "Cancelación solicitada, deteniendo operación...",
+        .Fr => "Annulation demandée, arrêt en cours...",
+        .De => "Abbruch angefordert, Vorgang stoppt...",
+        .It => "Annullamento richiesto, chiusura operazione...",
+        .Pt => "Cancelamento solicitado, encerrando operação...",
+        .Ru => "Запрошена отмена, остановка операции...",
+        .Tr => "İptal istendi, işlem durduruluyor...",
+    }
+}
+
+pub fn msg_dialog_err(l: Lang, detail: str) -> str {
+    match l {
+        .En => "Could not open dialog: $detail",
+        .Es => "No se pudo abrir el diálogo: $detail",
+        .Fr => "Impossible d'ouvrir la fenêtre : $detail",
+        .De => "Dialog konnte nicht geöffnet werden: $detail",
+        .It => "Impossibile aprire la finestra: $detail",
+        .Pt => "Não foi possível abrir o diálogo: $detail",
+        .Ru => "Не удалось открыть диалог: $detail",
+        .Tr => "Pencere açılamadı: $detail",
+    }
+}
+
+pub fn msg_reveal_err(l: Lang, path: str, detail: str) -> str {
+    match l {
+        .En => "Could not open '$path': $detail",
+        .Es => "No se pudo abrir '$path': $detail",
+        .Fr => "Impossible d'ouvrir '$path' : $detail",
+        .De => "'$path' konnte nicht geöffnet werden: $detail",
+        .It => "Impossibile aprire '$path': $detail",
+        .Pt => "Não foi possível abrir '$path': $detail",
+        .Ru => "Не удалось открыть '$path': $detail",
+        .Tr => "'$path' açılamadı: $detail",
+    }
+}
+
+pub fn msg_queue_err(l: Lang) -> str {
+    match l {
+        .En => "Could not queue job on the background worker.",
+        .Es => "No se pudo encolar la tarea en segundo plano.",
+        .Fr => "Impossible de lancer la tâche en arrière-plan.",
+        .De => "Aufgabe konnte nicht im Hintergrund gestartet werden.",
+        .It => "Impossibile accodare il lavoro in background.",
+        .Pt => "Não foi possível agendar a tarefa em segundo plano.",
+        .Ru => "Не удалось поставить задачу в фоновую очередь.",
+        .Tr => "İş arka plan kuyruğuna eklenemedi.",
+    }
+}
+
+pub fn msg_io_err(l: Lang, kind: str, path: str) -> str {
+    match l {
+        .En => "$kind on '$path'",
+        .Es => "$kind en '$path'",
+        .Fr => "$kind sur '$path'",
+        .De => "$kind bei '$path'",
+        .It => "$kind su '$path'",
+        .Pt => "$kind em '$path'",
+        .Ru => "$kind: '$path'",
+        .Tr => "$kind: '$path'",
+    }
+}

@@ -5,6 +5,7 @@ namespace bloodcovery.gui
 pub struct JobRequest {
     pub gen: u64,
     pub kind: JobKind,
+    pub lang: Lang,
     pub source: str,
     pub output_dir: str,
     pub image_dest: str,
@@ -21,7 +22,7 @@ pub struct JobRequest {
 
 /// Runs partition/filesystem inspection synchronously against `req.source`.
 pub fn execute_inspect(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
-    bloodcovery.core.source.report_progress(ctrl, "Apertura sorgente in sola lettura...", 0, 0, 0, 0)
+    bloodcovery.core.source.report_progress(ctrl, "Opening source read-only...", 0, 0, 0, 0)
     let res: Result<(u64, Vec<bloodcovery.core.fs.Volume>, Vec<bloodcovery.core.source.BadRange>), std.sys.IoError> = try {
         let fd = std.sys.Fs.open(req.source, .Read)?
         defer std.sys.Fs.close(move fd)?
@@ -40,7 +41,7 @@ pub fn execute_inspect(req: JobRequest, ctrl: Option<view bloodcovery.core.sourc
             size: 0,
             volumes: [],
             bad: [],
-            err: "$kind su '$path'",
+            err: msg_io_err(req.lang, "$kind", path),
         },
     }
 }
@@ -136,7 +137,7 @@ pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.sourc
         }
         let rep = bloodcovery.core.report.Report {
             tool: "bloodcovery",
-            version: "0.1.0",
+            version: "0.2.0",
             source: req.source.clone(),
             bytes_scanned,
             bad_sectors: bad_all.clone(),
@@ -164,7 +165,7 @@ pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.sourc
             bytes_scanned: 0,
             out_dir: req.output_dir.clone(),
             cancelled,
-            err: "$kind su '$path'",
+            err: msg_io_err(req.lang, "$kind", path),
         },
     }
 }
@@ -185,7 +186,7 @@ pub fn execute_image(req: JobRequest, ctrl: Option<view bloodcovery.core.source.
             gen: req.gen,
             report: .None,
             cancelled,
-            err: "$kind su '$path'",
+            err: msg_io_err(req.lang, "$kind", path),
         },
     }
 }

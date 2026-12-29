@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -79,17 +79,19 @@ jobs:
       - name: Configure MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Ensure LLVM clang is on PATH
+      - name: Ensure LLVM clang.exe is installed
         shell: pwsh
         run: |
-          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
-            if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
-              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
-            } else {
-              choco install llvm -y --no-progress
-              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
-            }
+          $ErrorActionPreference = 'Stop'
+          $clang = "C:\Program Files\LLVM\bin\clang.exe"
+          if (-not (Test-Path $clang)) {
+            choco install llvm -y --no-progress
           }
+          if (-not (Test-Path $clang)) {
+            throw "LLVM clang.exe not found at $clang"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+          & $clang --version
 
       - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
         shell: pwsh
@@ -114,17 +116,36 @@ jobs:
       - name: Build Windows x64 GUI executable
         shell: pwsh
         env:
+          BLOOD_CC: "C:\\Program Files\\LLVM\\bin\\clang.exe"
           BLOOD_CPU: "x86-64"
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
 
-      - name: Upload Windows x64 artifact
+      - name: Build Windows multi-language installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler not found at $iscc"
+          }
+          & $iscc installer\Bloodcovery.iss
+          if (-not (Test-Path "dist\Bloodcovery-Setup-x64.exe")) {
+            throw "Installer was not generated"
+          }
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Bloodcovery-windows-x64
-          path: dist/Bloodcovery-windows-x64.exe
+          name: windows-x64-binaries
+          path: |
+            dist/Bloodcovery-windows-x64.exe
+            dist/Bloodcovery-Setup-x64.exe
 
   publish:
     needs: [build-linux-x64, build-windows-x64]
@@ -151,11 +172,11 @@ jobs:
           fi
           cd release-assets
           chmod +x bloodcovery-linux-x64
-          sha256sum Bloodcovery-windows-x64.exe bloodcovery-linux-x64 > SHA256SUMS.txt
+          sha256sum Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64 > SHA256SUMS.txt
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt --clobber
+            gh release upload "${TAG}" Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt --clobber
           else
-            gh release create "${TAG}" Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt \
+            gh release create "${TAG}" Bloodcovery-Setup-x64.exe Bloodcovery-windows-x64.exe bloodcovery-linux-x64 SHA256SUMS.txt \
               --title "Bloodcovery ${TAG}" \
               --generate-notes
           fi

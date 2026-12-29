@@ -99,6 +99,9 @@ pub enum Msg {
     SetResultFilter(ResultFilter),
     RevealPath(str),
     NewScan,
+    SelectLanguage(Lang),
+    ConfirmLanguageSetup,
+    OpenLanguagePicker,
     DismissBanner,
     Tick,
     JobFinished(WorkerDone),
@@ -106,6 +109,8 @@ pub enum Msg {
 
 /// Complete GUI application state.
 pub struct AppState {
+    pub lang: Lang = .En,
+    pub show_lang_setup: bool = false,
     pub tab: NavTab = .Source,
     pub icon: ui.ImageId = ui.ImageId.none(),
     pub source_field: ui.TextField = ui.TextField {},
@@ -186,8 +191,8 @@ pub fn selected_kinds(f: FormatGroupFlags) -> Vec<bloodcovery.core.carve.Kind> {
     ks
 }
 
-/// Returns an Italian warning message if `dst` collides with `src`, or `.None` when safe.
-pub fn safety_check(src: str, dst: str) -> Option<str> {
+/// Returns a localized warning message if `dst` collides with `src`, or `.None` when safe.
+pub fn safety_check(lang: Lang, src: str, dst: str) -> Option<str> {
     let s = src.trim()
     let d = dst.trim()
     if s.is_empty() || d.is_empty() {
@@ -196,7 +201,7 @@ pub fn safety_check(src: str, dst: str) -> Option<str> {
     match try bloodcovery.core.source.check_safe_output(s, d) {
         .Ok(_) => .None,
         .Err(bloodcovery.core.source.SafetyError { message }) => {
-            .Some("Percorso non sicuro: $message. Scegli un disco diverso dall'origine.")
+            .Some(msg_unsafe_path(lang, message))
         },
     }
 }
@@ -300,7 +305,7 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.job_kind = .None
             s.progress_phase = ""
             if !err.is_empty() {
-                set_banner(mut s, "danger", "Errore durante l'ispezione: $err")
+                set_banner(mut s, "danger", msg_inspect_err(s.lang, err))
                 return true
             }
             s.source_size_bytes = size
@@ -310,9 +315,9 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.inspected_once = true
             let count = s.volumes.len()
             if count == 0 {
-                set_banner(mut s, "info", "Ispezione completata (${format_bytes(size)}): nessuna partizione GPT/MBR trovata. Puoi usare il carving grezzo.")
+                set_banner(mut s, "info", msg_inspect_empty(s.lang, format_bytes(size)))
             } else {
-                set_banner(mut s, "ok", "Ispezione completata (${format_bytes(size)}): $count volume/i rilevato/i.")
+                set_banner(mut s, "ok", msg_inspect_ok(s.lang, format_bytes(size), count))
             }
             true
         },
@@ -323,7 +328,7 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.job_kind = .None
             s.progress_phase = ""
             if !err.is_empty() {
-                set_banner(mut s, "danger", "Errore durante il recupero: $err")
+                set_banner(mut s, "danger", msg_recover_err(s.lang, err))
                 return true
             }
             s.results = move entries
@@ -332,9 +337,9 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.last_output_dir = out_dir
             s.tab = .Results
             if cancelled {
-                set_banner(mut s, "warn", "Operazione annullata. Mostrati ${s.results.len()} file trovati prima dell'interruzione.")
+                set_banner(mut s, "warn", msg_recover_cancelled(s.lang, s.results.len()))
             } else {
-                set_banner(mut s, "ok", "Recupero completato: ${s.results.len()} file elaborati su ${format_bytes(bytes_scanned)}.")
+                set_banner(mut s, "ok", msg_recover_ok(s.lang, s.results.len(), format_bytes(bytes_scanned)))
             }
             true
         },
@@ -345,18 +350,18 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.job_kind = .None
             s.progress_phase = ""
             if !err.is_empty() {
-                set_banner(mut s, "danger", "Errore durante la clonazione: $err")
+                set_banner(mut s, "danger", msg_image_err(s.lang, err))
                 return true
             }
             if move report is .Some(rep) {
                 s.last_imaged_path = rep.dest.clone()
                 s.bad_sectors = move rep.bad_ranges
                 if cancelled {
-                    set_banner(mut s, "warn", "Clonazione interrotta: salvati ${format_bytes(rep.recovered_bytes)} su ${format_bytes(rep.total_bytes)}.")
+                    set_banner(mut s, "warn", msg_image_cancelled(s.lang, format_bytes(rep.recovered_bytes), format_bytes(rep.total_bytes)))
                 } else if rep.bad_bytes > 0 {
-                    set_banner(mut s, "warn", "Clonazione completata con ${format_bytes(rep.bad_bytes)} danneggiati. Immagine pronta in '${rep.dest}'.")
+                    set_banner(mut s, "warn", msg_image_warn(s.lang, format_bytes(rep.bad_bytes), rep.dest))
                 } else {
-                    set_banner(mut s, "ok", "Clonazione completata senza errori (${format_bytes(rep.total_bytes)}). Immagine pronta in '${rep.dest}'.")
+                    set_banner(mut s, "ok", msg_image_ok(s.lang, format_bytes(rep.total_bytes), rep.dest))
                 }
             }
             true
@@ -424,7 +429,7 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
                 s.source_field.set(s.last_imaged_path.clone())
                 reset_source_inspection(mut s)
                 s.tab = .Recover
-                set_banner(mut s, "info", "Immagine clonata impostata come nuova sorgente di recupero.")
+                set_banner(mut s, "info", msg_cloned_as_source(s.lang))
             }
         },
         .NewScan => {
@@ -438,6 +443,14 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
             s.search_field.set("")
             s.tab = .Source
             s.banner_text = ""
+        },
+        .SelectLanguage(l) => s.lang = l,
+        .ConfirmLanguageSetup => s.show_lang_setup = false,
+        .OpenLanguagePicker => {
+            if !(s.job_kind is .None) {
+                return
+            }
+            s.show_lang_setup = true
         },
         .DismissBanner => s.banner_text = "",
         .JobFinished(done) => {

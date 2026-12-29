@@ -54,8 +54,10 @@ priv fn make_mbr_fat32_with_png() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (img, secret.to_vec(), png)
 }
 
-priv fn populated_state(tab: NavTab) -> AppState {
+priv fn populated_state_in(lang: Lang, tab: NavTab) -> AppState {
     let s = initial_state()
+    s.lang = lang
+    s.show_lang_setup = false
     s.tab = tab
     s.detected_drives = [
         r"\\.\PhysicalDrive0",
@@ -66,19 +68,19 @@ priv fn populated_state(tab: NavTab) -> AppState {
         r"\\.\F:",
     ]
     s.source_field.set(r"\\.\E:")
-    s.output_field.set(r"F:\recupero")
-    s.image_dest_field.set(r"F:\disco.img")
+    s.output_field.set(r"F:\recovery")
+    s.image_dest_field.set(r"F:\disk.img")
     s.source_size_bytes = 1073741824
     s.inspected_once = true
     s.volumes = [
-        bloodcovery.core.fs.Volume { index: 0, scheme: "gpt", fs_kind: "ntfs", offset: 1048576, size: 536870912, label: "Sistema" },
-        bloodcovery.core.fs.Volume { index: 1, scheme: "gpt", fs_kind: "ext4", offset: 537919488, size: 535822336, label: "Dati" },
+        bloodcovery.core.fs.Volume { index: 0, scheme: "gpt", fs_kind: "ntfs", offset: 1048576, size: 536870912, label: "System" },
+        bloodcovery.core.fs.Volume { index: 1, scheme: "gpt", fs_kind: "ext4", offset: 537919488, size: 535822336, label: "Data" },
     ]
     s.results = [
         bloodcovery.core.report.ReportEntry {
             method: "ntfs",
-            name: "foto.jpg",
-            path: "Immagini/foto.jpg",
+            name: "photo.jpg",
+            path: "Photos/photo.jpg",
             kind: "ntfs",
             offset: 2048,
             len: 4096,
@@ -102,10 +104,14 @@ priv fn populated_state(tab: NavTab) -> AppState {
     ]
     s.bad_sectors = [bloodcovery.core.source.BadRange { offset: 4096, len: 512 }]
     s.bytes_scanned = 32768
-    s.last_output_dir = r"F:\recupero"
-    s.last_imaged_path = r"F:\disco.img"
-    set_banner(mut s, "ok", "Operazione completata correttamente.")
+    s.last_output_dir = r"F:\recovery"
+    s.last_imaged_path = r"F:\disk.img"
+    set_banner(mut s, "ok", msg_recover_ok(lang, 2, "32.0 KiB"))
     s
+}
+
+priv fn populated_state(tab: NavTab) -> AppState {
+    populated_state_in(.En, tab)
 }
 
 priv fn check_tab_lints(s: AppState, w: f32, h: f32) -> (u64, u64) {
@@ -153,11 +159,55 @@ test "all four tabs pass layout and WCAG light-theme contrast lint at 1180x760 a
     }
 }
 
+test "all 8 languages pass layout and WCAG light-theme contrast lint on setup screen and all tabs" {
+    let tabs: [NavTab; 4] = [.Source, .Recover, .Image, .Results]
+    for lang in all_langs() {
+        let setup = initial_state()
+        setup.lang = lang
+        setup.show_lang_setup = true
+        let (sl1, sc1) = check_tab_lints(setup, 1180.0, 760.0)
+        assert sl1 == 0
+        assert sc1 == 0
+        let (sl2, sc2) = check_tab_lints(setup, 940.0, 620.0)
+        assert sl2 == 0
+        assert sc2 == 0
+        for tab in tabs {
+            let s = populated_state_in(lang, tab)
+            let (l1, c1) = check_tab_lints(s, 1180.0, 760.0)
+            assert l1 == 0
+            assert c1 == 0
+            let (l2, c2) = check_tab_lints(s, 940.0, 620.0)
+            assert l2 == 0
+            assert c2 == 0
+        }
+    }
+}
+
+test "language settings persistence, env override, and code parsing" {
+    assert parse_lang_code("en") is .Some(.En)
+    assert parse_lang_code("de_DE") is .Some(.De)
+    assert parse_lang_code("pt-BR") is .Some(.Pt)
+    assert parse_lang_code("RU") is .Some(.Ru)
+    assert parse_lang_code("tr_TR.UTF-8") is .Some(.Tr)
+    assert parse_lang_code("zz") is .None
+    assert parse_lang_code("") is .None
+
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        std.sys.Env.Test.unset("BLOODCOVERY_LANG")
+        assert load_saved_language() is .None
+        assert save_language(.Es)
+        assert load_saved_language() is .Some(.Es)
+        std.sys.Env.Test.set("BLOODCOVERY_LANG", "pt-BR")
+        assert load_saved_language() is .Some(.Pt)
+    }
+}
+
 test "safety warning and active progress bar pass layout and contrast lint" {
     let s = populated_state(.Recover)
-    s.output_field.set(r"E:\stesso_disco")
+    s.output_field.set(r"E:\same_drive")
     s.job_kind = .Recovering
-    s.progress_phase = "Carving firme"
+    s.progress_phase = "Carving signatures"
     s.progress_done = 5120
     s.progress_total = 10240
     s.progress_files = 3
@@ -189,12 +239,14 @@ test "click-path: browse dialogs, busy guard, safety block, and stale job reject
         assert r_ok.is_some()
         assert s.job_kind is .Recovering
 
-        // While busy, browse dialog and drive chip cannot mutate state.
+        // While busy, browse dialog, drive chip, and language picker cannot mutate state.
         ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([r"Z:\ignored.img"]))
         let _ = handle_desktop_action(mut s, .BrowseSourceFile)
         assert s.source_field.value == r"C:\src\disk.img"
         apply_pure(mut s, .PickDriveChip(r"\\.\PhysicalDrive2"))
         assert s.source_field.value == r"C:\src\disk.img"
+        apply_pure(mut s, .OpenLanguagePicker)
+        assert !s.show_lang_setup
 
         // Stale completion with mismatched gen must be ignored.
         let applied = apply_worker_done(mut s, WorkerDone.Inspected {
@@ -206,6 +258,15 @@ test "click-path: browse dialogs, busy guard, safety block, and stale job reject
         })
         assert !applied
         assert s.job_kind is .Recovering
+
+        // Language selection and confirmation work when idle.
+        s.job_kind = .None
+        apply_pure(mut s, .OpenLanguagePicker)
+        assert s.show_lang_setup
+        apply_pure(mut s, .SelectLanguage(.Fr))
+        assert s.lang is .Fr
+        apply_pure(mut s, .ConfirmLanguageSetup)
+        assert !s.show_lang_setup
     }
 }
 

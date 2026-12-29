@@ -160,7 +160,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
     let queue: Vec<(u64, Vec<str>)> = [(b.root_cluster, [])]
     let visited: Set<u64> = Set.new()
     let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
-    bloodcovery.core.source.report_progress(ctrl, "Scansione FAT32", 0, 0, 0, bad.total_bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, "Scanning FAT32", 0, 0, 0, bad.total_bad_bytes)
 
     while !queue.is_empty() && !bloodcovery.core.source.is_job_cancelled(ctrl) {
         let (dir_cluster, dir_parts) = queue.pop() ?? (0, [])
@@ -243,7 +243,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                     mtime_unix: 0,
                     status,
                 })
-                bloodcovery.core.source.report_progress(ctrl, "Scansione FAT32", visited.len(), visited.len() + queue.len(), entries.len(), bad.total_bad_bytes)
+                bloodcovery.core.source.report_progress(ctrl, "Scanning FAT32", visited.len(), visited.len() + queue.len(), entries.len(), bad.total_bad_bytes)
             }
             off += 32
         }

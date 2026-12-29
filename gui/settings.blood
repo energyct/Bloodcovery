@@ -1,0 +1,58 @@
+/// Persistent language preference storage (`<config_dir>/Bloodcovery/settings.json`).
+namespace bloodcovery.gui
+
+/// Persisted user configuration written by the GUI language picker or Windows installer.
+@derive(std.Json)
+pub struct AppSettings {
+    pub language: str,
+}
+
+/// Returns the platform-appropriate settings path (e.g. `%APPDATA%\Bloodcovery\settings.json`).
+pub fn settings_file_path() -> Option<str> needs { std.sys.Env } {
+    match std.sys.config_dir() {
+        .Some(base) => {
+            if base.is_empty() {
+                .None
+            } else {
+                .Some(std.path.join(std.path.join(base, "Bloodcovery"), "settings.json"))
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Loads the active language from `BLOODCOVERY_LANG` (if valid) or `settings.json`.
+pub fn load_saved_language() -> Option<Lang> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOODCOVERY_LANG") is .Some(env_val) {
+        if parse_lang_code(env_val) is .Some(lang) {
+            return .Some(lang)
+        }
+    }
+    let .Some(path) = settings_file_path() else { return .None }
+    let raw: Option<str> = try std.sys.Fs.read_text(path)
+    match raw {
+        .Some(text) => {
+            match try std.json.decode<AppSettings>(text) {
+                .Ok(cfg) => parse_lang_code(cfg.language),
+                .Err(_) => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Saves `lang` to `<config_dir>/Bloodcovery/settings.json`; returns `false` on I/O errors.
+pub fn save_language(lang: Lang) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(base) = std.sys.config_dir() else { return false }
+    if base.is_empty() {
+        return false
+    }
+    let dir = std.path.join(base, "Bloodcovery")
+    let path = std.path.join(dir, "settings.json")
+    let payload = std.json.encode(AppSettings { language: lang_code(lang) })
+    let res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(path, payload)?
+    }
+    res is .Ok(_)
+}

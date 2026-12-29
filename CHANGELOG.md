@@ -4,6 +4,19 @@ All notable changes to **Bloodcovery** (data recovery, damaged-disk imaging, and
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **Native English rewrite across the entire codebase**: converted all canonical progress phase strings in `core/`, `gui/worker.blood`, default GUI copy, and package metadata to native English.
+- **8-language GUI localization (`gui/i18n.blood`, `gui/i18n_data.blood`)**: English (`en`, default), Español (`es`), Français (`fr`), Deutsch (`de`), Italiano (`it`), Português (`pt`), Русский (`ru`), and Türkçe (`tr`), including translated progress phases, safety warnings, dialogs, and status banners.
+- **First-launch language selector & sidebar switcher**: portable builds display a centered 8-language chooser on first run with live preview and persist the choice to `<config_dir>/Bloodcovery/settings.json` (overridable via `BLOODCOVERY_LANG`).
+- **Windows multi-language installer (`installer/Bloodcovery.iss`)**: Inno Setup 6 installer (`Bloodcovery-Setup-x64.exe`) with built-in `[Languages]` dialog for all 8 languages that pre-seeds `%APPDATA%\Bloodcovery\settings.json`.
+- Expanded headless test suite to **43 tests**, verifying `ui.lint_layout` and WCAG Light `ui.lint_contrast` (`4.5:1` / `3.0:1`) across the language setup screen and all 4 tabs in all 8 languages at `1180×760` and `940×620`, plus `settings.json` / `BLOODCOVERY_LANG` persistence.
+- Regenerated all UI screenshots and animated walkthrough GIF in English, including `docs/screenshots/00-language-setup.png`.
+
+### Fixed
+- Explicitly pinned `BLOOD_CC` to `C:\Program Files\LLVM\bin\clang.exe` in `.github/workflows/release.yml` so GitHub's `windows-latest` runner never selects MinGW's `clang.exe`.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

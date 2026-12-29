@@ -1,4 +1,4 @@
-/// Windows 11 Light Fluent views for Bloodcovery (zero AI slop, high contrast, Italian copy).
+/// Windows 11 Light Fluent views for Bloodcovery (localized across 8 languages, English default).
 namespace bloodcovery.gui
 
 priv fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, tab: NavTab, active_tab: NavTab, badge: str) {
@@ -30,7 +30,24 @@ priv fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, tab: NavTab, ac
     }
 }
 
-priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_brand_mark(mut v: ui.View<Msg>, icon: ui.ImageId, size: f32) {
+    if icon.is_none() {
+        let mark_st = v.style(ui.Style { bg: .Some(c_accent()), radius: 8.0 })
+        let letter_st = v.style(ui.Style {
+            color: .Some(c_white()),
+            font: ui.Font.sized(if size >= 44.0 { 22.0 } else { 18.0 }, ui.FACE_BOLD),
+            text_align: .Some(.Center),
+        })
+        v.row("mark", ui.Box { style: mark_st, w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+            v.text_box("b", "B", .Fill, .Hug, letter_st)
+        }
+    } else {
+        v.image("brand_icon", ui.Size { w: size, h: size }, icon)
+    }
+}
+
+priv fn draw_sidebar(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
+    let busy = !(s.job_kind is .None)
     let sb = sidebar_style(mut v)
     let title_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(16.0, ui.FACE_BOLD) })
     let sub_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
@@ -47,33 +64,22 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
 
     v.col("sidebar", ui.Box { style: sb, w: .Fixed(236.0), h: .Fill, gap: 6.0 }) { mut v =>
         v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
-            if s.icon.is_none() {
-                let mark_st = v.style(ui.Style { bg: .Some(c_accent()), radius: 8.0 })
-                let letter_st = v.style(ui.Style {
-                    color: .Some(c_white()),
-                    font: ui.Font.sized(18.0, ui.FACE_BOLD),
-                    text_align: .Some(.Center),
-                })
-                v.row("mark", ui.Box { style: mark_st, w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center }) { mut v =>
-                    v.text_box("b", "B", .Fill, .Hug, letter_st)
-                }
-            } else {
-                v.image("brand_icon", ui.Size { w: 38.0, h: 38.0 }, s.icon)
-            }
+            draw_brand_mark(mut v, s.icon, 38.0)
             v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                 v.text("name", "Bloodcovery", title_st)
-                v.text("ver", "v0.1.0 - Data Recovery", sub_st)
+                v.text("ver", "v0.2.0 - ${t.brand_sub}", sub_st)
             }
         }
         v.spacer("nav_gap", .Fill, .Fixed(10.0))
-        draw_nav_item(mut v, "nav_src", "Origine e Partizioni", .Source, s.tab, "")
-        draw_nav_item(mut v, "nav_rec", "Recupero Dati", .Recover, s.tab, "")
-        draw_nav_item(mut v, "nav_img", "Clona Disco", .Image, s.tab, "")
-        draw_nav_item(mut v, "nav_res", "Risultati", .Results, s.tab, badge_res)
+        draw_nav_item(mut v, "nav_src", t.nav_source, .Source, s.tab, "")
+        draw_nav_item(mut v, "nav_rec", t.nav_recover, .Recover, s.tab, "")
+        draw_nav_item(mut v, "nav_img", t.nav_image, .Image, s.tab, "")
+        draw_nav_item(mut v, "nav_res", t.nav_results, .Results, s.tab, badge_res)
         v.space()
+        v.button_box("btn_lang", "${t.lang_btn}: ${lang_badge(s.lang)}", .Fill, .Hug, secondary_btn_style(mut v, busy), .OpenLanguagePicker)
         v.col("safety_box", ui.Box { style: safe_st, gap: 4.0 }) { mut v =>
-            v.text("st", "Protezione sola lettura", safe_title)
-            v.text("sb", "La sorgente non viene mai scritta. Salva sempre su un altro disco.", safe_body)
+            v.text("st", t.safety_title, safe_title)
+            v.text("sb", t.safety_body, safe_body)
         }
     }
 }
@@ -87,7 +93,7 @@ priv fn draw_section_head(mut v: ui.View<Msg>, title: str, subtitle: str) {
     }
 }
 
-priv fn draw_progress_card(s: AppState, mut v: ui.View<Msg>, key: str) {
+priv fn draw_progress_card(s: AppState, t: UiStrings, mut v: ui.View<Msg>, key: str) {
     let busy = !(s.job_kind is .None)
     if !busy {
         return
@@ -102,7 +108,11 @@ priv fn draw_progress_card(s: AppState, mut v: ui.View<Msg>, key: str) {
         0.0
     }
     let pct = (frac * 100.0).to_u64()
-    let phase = if s.progress_phase.is_empty() { "Elaborazione in corso..." } else { s.progress_phase }
+    let phase = if s.progress_phase.is_empty() {
+        t.processing
+    } else {
+        translate_phase(s.lang, s.progress_phase)
+    }
     v.col(key, ui.Box { style: st, gap: 10.0 }) { mut v =>
         v.row("pr_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("ph", phase, .Fill, .Hug, title_st)
@@ -113,33 +123,33 @@ priv fn draw_progress_card(s: AppState, mut v: ui.View<Msg>, key: str) {
         draw_fluent_progress_bar(mut v, "bar", frac)
         v.row("pr_meta", ui.Box { gap: 16.0 }) { mut v =>
             v.text("bytes", "${format_bytes(s.progress_done)} / ${format_bytes(s.progress_total)}", meta_st)
-            v.text("files", "File trovati: ${s.progress_files}", meta_st)
-            v.text("bad", "Settori illeggibili: ${format_bytes(s.progress_bad)}", meta_st)
+            v.text("files", "${t.files_found}: ${s.progress_files}", meta_st)
+            v.text("bad", "${t.bad_sectors}: ${format_bytes(s.progress_bad)}", meta_st)
         }
     }
 }
 
-priv fn draw_source_tab(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_source_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
     let busy = !(s.job_kind is .None)
     let card = card_style(mut v)
     let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
     let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let src_empty = s.source_field.value.trim().is_empty()
 
-    draw_section_head(mut v, "Origine e Partizioni", "Seleziona un'immagine disco (.img/.dd) oppure un'unità fisica Windows e ispeziona le partizioni.")
+    draw_section_head(mut v, t.src_title, t.src_sub)
 
     v.col("src_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
-        v.text("t", "Percorso sorgente (sola lettura)", lbl_st)
+        v.text("t", t.src_card_title, lbl_st)
         v.row("src_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("src_field_wrap", ui.Box { w: .Fill }) { mut v =>
-                ui.kit.field(mut v, "src_input", "Percorso immagine o unità", s.source_field, .Light) { move ch => Msg.SourceChanged(move ch) }
+                ui.kit.field(mut v, "src_input", t.src_placeholder, s.source_field, .Light) { move ch => Msg.SourceChanged(move ch) }
             }
             let br_st = secondary_btn_style(mut v, busy)
-            v.button_box("btn_browse_src", "Sfoglia immagine...", .Hug, .Hug, br_st, .BrowseSourceFile)
+            v.button_box("btn_browse_src", t.btn_browse_img, .Hug, .Hug, br_st, .BrowseSourceFile)
         }
         let split_at = std.num.min(3, s.detected_drives.len())
         v.row("drives_row_a", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.text("dlbl", "Accesso rapido:", hint_st)
+            v.text("dlbl", t.quick_access, hint_st)
             for i in 0..split_at {
                 let d = s.detected_drives[i]
                 let active = s.source_field.value.trim() == d
@@ -160,46 +170,42 @@ priv fn draw_source_tab(s: AppState, mut v: ui.View<Msg>) {
         v.row("src_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             let insp_dis = busy || src_empty
             let p_st = primary_btn_style(mut v, insp_dis)
-            v.button_box("btn_inspect", "Ispeziona sorgente", .Hug, .Hug, p_st, .StartInspect)
+            v.button_box("btn_inspect", t.btn_inspect, .Hug, .Hug, p_st, .StartInspect)
             if busy {
                 let d_st = danger_btn_style(mut v)
-                v.button_box("btn_cancel_src", "Annulla", .Hug, .Hug, d_st, .CancelJob)
+                v.button_box("btn_cancel_src", t.btn_cancel, .Hug, .Hug, d_st, .CancelJob)
             }
             v.space()
             if s.source_size_bytes > 0 {
-                v.text("sz", "Dimensione: ${format_bytes(s.source_size_bytes)}", hint_st)
+                v.text("sz", "${t.size_label}: ${format_bytes(s.source_size_bytes)}", hint_st)
             }
         }
     }
 
-    draw_progress_card(s, mut v, "src_progress")
+    draw_progress_card(s, t, mut v, "src_progress")
 
     v.col("part_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
         v.row("part_head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text("pt", "Partizioni rilevate (GPT / MBR / Raw)", lbl_st)
+            v.text("pt", t.part_card_title, lbl_st)
             v.space()
             if !s.volumes.is_empty() {
                 let all_st = chip_style(mut v, s.selected_partition == -1)
-                v.button_box("part_all", "Tutte le partizioni", .Hug, .Hug, all_st, .SelectPartition(-1))
+                v.button_box("part_all", t.part_all, .Hug, .Hug, all_st, .SelectPartition(-1))
             }
         }
         if s.volumes.is_empty() {
-            let empty_msg = if s.inspected_once {
-                "Nessuna partizione GPT/MBR o filesystem noto rilevato. Procedi su Recupero Dati in modalità Solo carving."
-            } else {
-                "Premi 'Ispeziona sorgente' per rilevare partizioni NTFS, FAT32 ed ext4."
-            }
+            let empty_msg = if s.inspected_once { t.part_empty_after } else { t.part_empty_before }
             v.text("empty", empty_msg, hint_st)
         } else {
             let hdr_st = v.style(ui.Style { bg: .Some(c_subtle()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
             let th_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })
             v.row("phdr", ui.Box { style: hdr_st, gap: 10.0 }) { mut v =>
                 v.text_box("c0", "#", .Fixed(36.0), .Hug, th_st)
-                v.text_box("c1", "Schema", .Fixed(72.0), .Hug, th_st)
-                v.text_box("c2", "Filesystem", .Fixed(92.0), .Hug, th_st)
-                v.text_box("c3", "Offset", .Fixed(110.0), .Hug, th_st)
-                v.text_box("c4", "Dimensione", .Fixed(110.0), .Hug, th_st)
-                v.text_box("c5", "Etichetta", .Fill, .Hug, th_st)
+                v.text_box("c1", t.col_scheme, .Fixed(72.0), .Hug, th_st)
+                v.text_box("c2", t.col_fs, .Fixed(92.0), .Hug, th_st)
+                v.text_box("c3", t.col_offset, .Fixed(110.0), .Hug, th_st)
+                v.text_box("c4", t.col_size, .Fixed(110.0), .Hug, th_st)
+                v.text_box("c5", t.col_label, .Fill, .Hug, th_st)
             }
             for i in 0..s.volumes.len() {
                 let vol = s.volumes[i]
@@ -229,39 +235,40 @@ priv fn draw_source_tab(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_recover_tab(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_recover_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
     let busy = !(s.job_kind is .None)
     let card = card_style(mut v)
     let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
     let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let unsafe_msg = safety_check(s.source_field.value, s.output_field.value)
+    let unsafe_msg = safety_check(s.lang, s.source_field.value, s.output_field.value)
     let src_empty = s.source_field.value.trim().is_empty()
     let out_empty = s.output_field.value.trim().is_empty()
 
-    draw_section_head(mut v, "Recupero Dati", "Combina il recupero diretto da filesystem (NTFS, FAT32, ext4) con il file carving basato sulle firme.")
-    draw_progress_card(s, mut v, "rec_progress")
+    draw_section_head(mut v, t.rec_title, t.rec_sub)
+    draw_progress_card(s, t, mut v, "rec_progress")
 
     v.col("mode_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
-        v.text("mt", "Modalità di recupero", lbl_st)
+        v.text("mt", t.rec_mode_title, lbl_st)
         v.row("mode_row", ui.Box { gap: 8.0 }) { mut v =>
-            v.button_box("m_full", "Completo (Consigliato)", .Hug, .Hug, chip_style(mut v, s.mode is .Full), .SelectMode(.Full))
-            v.button_box("m_undel", "Solo file cancellati (FS)", .Hug, .Hug, chip_style(mut v, s.mode is .UndeleteOnly), .SelectMode(.UndeleteOnly))
-            v.button_box("m_carve", "Solo carving (firme)", .Hug, .Hug, chip_style(mut v, s.mode is .CarveOnly), .SelectMode(.CarveOnly))
+            v.button_box("m_full", t.mode_full, .Hug, .Hug, chip_style(mut v, s.mode is .Full), .SelectMode(.Full))
+            v.button_box("m_undel", t.mode_undel, .Hug, .Hug, chip_style(mut v, s.mode is .UndeleteOnly), .SelectMode(.UndeleteOnly))
+            v.button_box("m_carve", t.mode_carve, .Hug, .Hug, chip_style(mut v, s.mode is .CarveOnly), .SelectMode(.CarveOnly))
         }
-        if s.selected_partition >= 0 {
-            v.text("part_note", "Partizione selezionata: #${s.selected_partition} (modifica in Origine e Partizioni).", hint_st)
+        let p_note = if s.selected_partition >= 0 {
+            msg_partition_selected(s.lang, s.selected_partition)
         } else {
-            v.text("part_note", "Verranno analizzate tutte le partizioni rilevate.", hint_st)
+            t.part_all_note
         }
+        v.text("part_note", p_note, hint_st)
     }
 
     v.col("dst_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
-        v.text("dt", "Cartella di destinazione (disco diverso)", lbl_st)
+        v.text("dt", t.dst_card_title, lbl_st)
         v.row("dst_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("dst_wrap", ui.Box { w: .Fill }) { mut v =>
-                ui.kit.field(mut v, "out_input", "Cartella di output", s.output_field, .Light) { move ch => Msg.OutputChanged(move ch) }
+                ui.kit.field(mut v, "out_input", t.dst_placeholder, s.output_field, .Light) { move ch => Msg.OutputChanged(move ch) }
             }
-            v.button_box("btn_browse_out", "Scegli cartella...", .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseOutputDir)
+            v.button_box("btn_browse_out", t.btn_choose_dir, .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseOutputDir)
         }
         if unsafe_msg is .Some(msg) {
             let err_st = v.style(ui.Style { bg: .Some(c_danger_bg()), border: .Some(c_danger_fg()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
@@ -273,23 +280,23 @@ priv fn draw_recover_tab(s: AppState, mut v: ui.View<Msg>) {
     }
 
     v.col("opt_card", ui.Box { style: card, gap: 12.0 }) { mut v =>
-        v.text("ot", "Formati e opzioni", lbl_st)
+        v.text("ot", t.opt_title, lbl_st)
         if !(s.mode is .UndeleteOnly) {
             v.row("fmt_row_a", ui.Box { gap: 8.0 }) { mut v =>
-                v.button_box("f_img", "Immagini (JPG/PNG/GIF/BMP)", .Hug, .Hug, chip_style(mut v, s.formats.images), .ToggleFormat(0u8))
+                v.button_box("f_img", t.fmt_images, .Hug, .Hug, chip_style(mut v, s.formats.images), .ToggleFormat(0u8))
                 v.button_box("f_doc", "PDF", .Hug, .Hug, chip_style(mut v, s.formats.docs), .ToggleFormat(1u8))
-                v.button_box("f_arc", "ZIP/DOCX/GZ", .Hug, .Hug, chip_style(mut v, s.formats.archives), .ToggleFormat(2u8))
+                v.button_box("f_arc", t.fmt_archives, .Hug, .Hug, chip_style(mut v, s.formats.archives), .ToggleFormat(2u8))
             }
             v.row("fmt_row_b", ui.Box { gap: 8.0 }) { mut v =>
-                v.button_box("f_med", "MP4/MOV/WAV/MP3", .Hug, .Hug, chip_style(mut v, s.formats.media), .ToggleFormat(3u8))
+                v.button_box("f_med", t.fmt_media, .Hug, .Hug, chip_style(mut v, s.formats.media), .ToggleFormat(3u8))
                 v.button_box("f_db", "SQLite", .Hug, .Hug, chip_style(mut v, s.formats.databases), .ToggleFormat(4u8))
             }
         }
-        draw_fluent_switch(mut v, "sw_dedup", "Deduplica file identici (SHA-256)", s.dedup, .ToggleDedup)
-        draw_fluent_switch(mut v, "sw_dry", "Modalità simulazione (dry-run, senza scrivere file)", s.dry_run, .ToggleDryRun)
-        draw_fluent_switch(mut v, "sw_dfxml", "Genera anche report forense DFXML 1.0 oltre a JSON", s.export_dfxml, .ToggleDfxml)
+        draw_fluent_switch(mut v, "sw_dedup", t.sw_dedup, s.dedup, .ToggleDedup)
+        draw_fluent_switch(mut v, "sw_dry", t.sw_dry, s.dry_run, .ToggleDryRun)
+        draw_fluent_switch(mut v, "sw_dfxml", t.sw_dfxml, s.export_dfxml, .ToggleDfxml)
         v.row("ret_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("rl", "Tentativi per settore illeggibile:", hint_st)
+            v.text("rl", t.retries_label, hint_st)
             v.button_box("r0", "0", .Hug, .Hug, chip_style(mut v, s.retries == 0), .SetRetries(0))
             v.button_box("r1", "1", .Hug, .Hug, chip_style(mut v, s.retries == 1), .SetRetries(1))
             v.button_box("r2", "2", .Hug, .Hug, chip_style(mut v, s.retries == 2), .SetRetries(2))
@@ -299,32 +306,32 @@ priv fn draw_recover_tab(s: AppState, mut v: ui.View<Msg>) {
 
     let start_dis = busy || src_empty || out_empty || unsafe_msg.is_some()
     v.row("rec_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        v.button_box("btn_start_rec", "Avvia recupero", .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartRecovery)
+        v.button_box("btn_start_rec", t.btn_start_rec, .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartRecovery)
         if busy {
-            v.button_box("btn_cancel_rec", "Annulla", .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
+            v.button_box("btn_cancel_rec", t.btn_cancel, .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
         }
     }
 }
 
-priv fn draw_image_tab(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_image_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
     let busy = !(s.job_kind is .None)
     let card = card_style(mut v)
     let lbl_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
     let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let unsafe_msg = safety_check(s.source_field.value, s.image_dest_field.value)
+    let unsafe_msg = safety_check(s.lang, s.source_field.value, s.image_dest_field.value)
     let src_empty = s.source_field.value.trim().is_empty()
     let dst_empty = s.image_dest_field.value.trim().is_empty()
 
-    draw_section_head(mut v, "Clona Disco (2 passate)", "Copia prima i blocchi sani e poi isola i settori danneggiati stile ddrescue, salvando una mappa JSON.")
+    draw_section_head(mut v, t.img_title, t.img_sub)
 
     v.col("img_dst_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
-        v.text("it", "Immagine di destinazione (.img)", lbl_st)
-        v.text("isrc", "Origine attuale: ${if src_empty { "(non impostata)" } else { s.source_field.value }}", hint_st)
+        v.text("it", t.img_dst_title, lbl_st)
+        v.text("isrc", "${t.img_cur_src}: ${if src_empty { t.img_not_set } else { s.source_field.value }}", hint_st)
         v.row("idst_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("idst_wrap", ui.Box { w: .Fill }) { mut v =>
-                ui.kit.field(mut v, "img_out_input", "Percorso file .img", s.image_dest_field, .Light) { move ch => Msg.ImageDestChanged(move ch) }
+                ui.kit.field(mut v, "img_out_input", t.img_placeholder, s.image_dest_field, .Light) { move ch => Msg.ImageDestChanged(move ch) }
             }
-            v.button_box("btn_browse_img", "Salva immagine come...", .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseImageDest)
+            v.button_box("btn_browse_img", t.btn_save_img, .Hug, .Hug, secondary_btn_style(mut v, busy), .BrowseImageDest)
         }
         if unsafe_msg is .Some(msg) {
             let err_st = v.style(ui.Style { bg: .Some(c_danger_bg()), border: .Some(c_danger_fg()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
@@ -336,15 +343,15 @@ priv fn draw_image_tab(s: AppState, mut v: ui.View<Msg>) {
     }
 
     v.col("img_opts", ui.Box { style: card, gap: 10.0 }) { mut v =>
-        v.text("io", "Parametri di acquisizione", lbl_st)
+        v.text("io", t.img_params_title, lbl_st)
         v.row("blk_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("bl", "Blocco passata 1:", hint_st)
+            v.text("bl", t.img_pass1, hint_st)
             v.button_box("b64", "64 KiB", .Hug, .Hug, chip_style(mut v, s.block_size == 65536), .SetBlockSize(65536))
             v.button_box("b256", "256 KiB", .Hug, .Hug, chip_style(mut v, s.block_size == 262144), .SetBlockSize(262144))
             v.button_box("b1m", "1 MiB", .Hug, .Hug, chip_style(mut v, s.block_size == 1048576), .SetBlockSize(1048576))
         }
         v.row("sec_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("sl", "Settore passata 2:", hint_st)
+            v.text("sl", t.img_pass2, hint_st)
             v.button_box("s512", "512 B", .Hug, .Hug, chip_style(mut v, s.sector_size == 512), .SetSectorSize(512))
             v.button_box("s4096", "4096 B", .Hug, .Hug, chip_style(mut v, s.sector_size == 4096), .SetSectorSize(4096))
         }
@@ -352,15 +359,15 @@ priv fn draw_image_tab(s: AppState, mut v: ui.View<Msg>) {
 
     let start_dis = busy || src_empty || dst_empty || unsafe_msg.is_some()
     v.row("img_actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        v.button_box("btn_start_img", "Avvia clonazione (2 passate)", .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartImaging)
+        v.button_box("btn_start_img", t.btn_start_img, .Hug, .Hug, primary_btn_style(mut v, start_dis), .StartImaging)
         if busy {
-            v.button_box("btn_cancel_img", "Annulla", .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
+            v.button_box("btn_cancel_img", t.btn_cancel, .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
         }
         if !s.last_imaged_path.is_empty() && !busy {
-            v.button_box("btn_use_clone", "Usa questa immagine come sorgente", .Hug, .Hug, secondary_btn_style(mut v, false), .UseClonedImage)
+            v.button_box("btn_use_clone", t.btn_use_clone, .Hug, .Hug, secondary_btn_style(mut v, false), .UseClonedImage)
         }
     }
-    draw_progress_card(s, mut v, "img_progress")
+    draw_progress_card(s, t, mut v, "img_progress")
 }
 
 priv fn draw_stat_card(mut v: ui.View<Msg>, key: str, label: str, value: str) {
@@ -373,7 +380,7 @@ priv fn draw_stat_card(mut v: ui.View<Msg>, key: str, label: str, value: str) {
     }
 }
 
-priv fn draw_results_tab(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
     let card = card_style(mut v)
     let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let bad_total: u64 = 0
@@ -383,46 +390,46 @@ priv fn draw_results_tab(s: AppState, mut v: ui.View<Msg>) {
     let filtered = filtered_indices(s)
     let has_out = !s.last_output_dir.is_empty()
 
-    draw_section_head(mut v, "Risultati del Recupero", "Esplora i file trovati, verifica gli hash SHA-256 e apri la cartella o i report generati.")
+    draw_section_head(mut v, t.res_title, t.res_sub)
 
     v.row("stats_row", ui.Box { gap: 10.0 }) { mut v =>
-        draw_stat_card(mut v, "st_files", "File trovati", "${s.results.len()}")
-        draw_stat_card(mut v, "st_bytes", "Scansionati", format_bytes(s.bytes_scanned))
-        draw_stat_card(mut v, "st_bad", "Danneggiati", format_bytes(bad_total))
-        draw_stat_card(mut v, "st_fmt", "Report", if s.export_dfxml { "JSON + DFXML" } else { "JSON" })
+        draw_stat_card(mut v, "st_files", t.stat_files, "${s.results.len()}")
+        draw_stat_card(mut v, "st_bytes", t.stat_scanned, format_bytes(s.bytes_scanned))
+        draw_stat_card(mut v, "st_bad", t.stat_bad, format_bytes(bad_total))
+        draw_stat_card(mut v, "st_fmt", t.stat_report, if s.export_dfxml { "JSON + DFXML" } else { "JSON" })
     }
 
     v.col("res_toolbar", ui.Box { style: card, gap: 10.0 }) { mut v =>
         v.row("tb_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.button_box("flt_all", "Tutti", .Hug, .Hug, chip_style(mut v, s.result_filter is .All), .SetResultFilter(.All))
-            v.button_box("flt_undel", "File cancellati", .Hug, .Hug, chip_style(mut v, s.result_filter is .Undeleted), .SetResultFilter(.Undeleted))
-            v.button_box("flt_carve", "Carving", .Hug, .Hug, chip_style(mut v, s.result_filter is .Carved), .SetResultFilter(.Carved))
+            v.button_box("flt_all", t.flt_all, .Hug, .Hug, chip_style(mut v, s.result_filter is .All), .SetResultFilter(.All))
+            v.button_box("flt_undel", t.flt_undel, .Hug, .Hug, chip_style(mut v, s.result_filter is .Undeleted), .SetResultFilter(.Undeleted))
+            v.button_box("flt_carve", t.flt_carve, .Hug, .Hug, chip_style(mut v, s.result_filter is .Carved), .SetResultFilter(.Carved))
             v.col("srch_wrap", ui.Box { w: .Fill }) { mut v =>
-                ui.kit.field(mut v, "search_input", "Filtra per nome o estensione", s.search_field, .Light) { move ch => Msg.SearchChanged(move ch) }
+                ui.kit.field(mut v, "search_input", t.search_placeholder, s.search_field, .Light) { move ch => Msg.SearchChanged(move ch) }
             }
         }
         v.row("tb_actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.button_box("btn_open_dir", "Apri cartella output", .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(s.last_output_dir.clone()))
+            v.button_box("btn_open_dir", t.btn_open_dir, .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(s.last_output_dir.clone()))
             let json_path = if has_out { std.path.join(s.last_output_dir, "report.json") } else { "" }
             let dfxml_path = if has_out { std.path.join(s.last_output_dir, "report.dfxml") } else { "" }
-            v.button_box("btn_open_json", "Apri report.json", .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(json_path))
-            v.button_box("btn_open_dfxml", "Apri report.dfxml", .Hug, .Hug, secondary_btn_style(mut v, !has_out || !s.export_dfxml), .RevealPath(dfxml_path))
+            v.button_box("btn_open_json", t.btn_open_json, .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(json_path))
+            v.button_box("btn_open_dfxml", t.btn_open_dfxml, .Hug, .Hug, secondary_btn_style(mut v, !has_out || !s.export_dfxml), .RevealPath(dfxml_path))
             v.space()
-            v.button_box("btn_new_scan", "Nuova scansione", .Hug, .Hug, secondary_btn_style(mut v, false), .NewScan)
+            v.button_box("btn_new_scan", t.btn_new_scan, .Hug, .Hug, secondary_btn_style(mut v, false), .NewScan)
         }
     }
 
     v.col("res_table", ui.Box { style: card, gap: 8.0 }) { mut v =>
         if filtered.is_empty() {
-            v.text("empty", "Nessun risultato corrisponde ai filtri correnti.", hint_st)
+            v.text("empty", t.res_empty, hint_st)
         } else {
             let hdr_st = v.style(ui.Style { bg: .Some(c_subtle()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
             let th_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })
             v.row("rhdr", ui.Box { style: hdr_st, gap: 8.0 }) { mut v =>
-                v.text_box("c0", "Metodo", .Fixed(76.0), .Hug, th_st)
-                v.text_box("c1", "Percorso relativo", .Fill, .Hug, th_st)
-                v.text_box("c2", "Dimensione", .Fixed(92.0), .Hug, th_st)
-                v.text_box("c3", "Affidabilità", .Fixed(110.0), .Hug, th_st)
+                v.text_box("c0", t.col_method, .Fixed(76.0), .Hug, th_st)
+                v.text_box("c1", t.col_path, .Fill, .Hug, th_st)
+                v.text_box("c2", t.col_size, .Fixed(92.0), .Hug, th_st)
+                v.text_box("c3", t.col_confidence, .Fixed(110.0), .Hug, th_st)
                 v.text_box("c4", "SHA-256", .Fixed(116.0), .Hug, th_st)
             }
             let shown = std.num.min(filtered.len(), 200)
@@ -450,7 +457,77 @@ priv fn draw_results_tab(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
             if filtered.len() > shown {
-                v.text("more", "Mostrati i primi $shown di ${filtered.len()} file. Usa il filtro sopra o apri report.json per l'elenco completo.", hint_st)
+                v.text("more", msg_results_truncated(s.lang, shown, filtered.len()), hint_st)
+            }
+        }
+    }
+}
+
+priv fn draw_lang_card(mut v: ui.View<Msg>, key: str, lang: Lang, active_lang: Lang) {
+    let active = lang == active_lang
+    let card_st = v.style(ui.Style {
+        bg: .Some(if active { c_accent_tint() } else { c_card() }),
+        hover_bg: .Some(c_accent_tint()),
+        pressed_bg: .Some(c_border()),
+        border: .Some(if active { c_accent() } else { c_border_strong() }),
+        border_w: if active { 1.5 } else { 1.0 },
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 12.0),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(if active { c_accent_pressed() } else { c_ink() }),
+        font: ui.Font.sized(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+    })
+    v.row(key, ui.Box { style: card_st, w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(.SelectLanguage(lang))
+        v.text_box("name", lang_native_name(lang), .Fill, .Hug, name_st)
+        draw_pill(mut v, "code", lang_badge(lang), if active { "accent" } else { "neutral" })
+    }
+}
+
+/// First-launch and sidebar-triggered Windows 11 Light Fluent language selector (8 languages).
+priv fn draw_language_setup(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
+    let canvas_st = v.style(ui.Style { bg: .Some(c_canvas()) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(28.0),
+    })
+    let brand_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(22.0, ui.FACE_BOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let h_st = v.style(ui.Style { color: .Some(c_ink()), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+    let langs = all_langs()
+
+    v.row("setup_root", ui.Box { style: canvas_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("setup_card", ui.Box { style: card_st, w: .Fixed(680.0), gap: 18.0 }) { mut v =>
+            v.row("setup_brand", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+                draw_brand_mark(mut v, s.icon, 48.0)
+                v.col("bt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("app", "Bloodcovery", brand_st)
+                    v.text("ver", "v0.2.0 - ${t.brand_sub}", sub_st)
+                }
+            }
+            v.col("setup_head", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("title", t.lang_setup_title, h_st)
+                v.text("sub", t.lang_setup_sub, sub_st)
+            }
+            v.col("lang_grid", ui.Box { gap: 10.0 }) { mut v =>
+                v.row("lang_row_0", ui.Box { gap: 10.0 }) { mut v =>
+                    for i in 0..4 {
+                        draw_lang_card(mut v, "l_$i", langs[i], s.lang)
+                    }
+                }
+                v.row("lang_row_1", ui.Box { gap: 10.0 }) { mut v =>
+                    for i in 4..8 {
+                        draw_lang_card(mut v, "l_$i", langs[i], s.lang)
+                    }
+                }
+            }
+            v.row("setup_foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.space()
+                v.button_box("btn_lang_ok", t.lang_continue, .Hug, .Hug, primary_btn_style(mut v, false), .ConfirmLanguageSetup)
             }
         }
     }
@@ -458,19 +535,24 @@ priv fn draw_results_tab(s: AppState, mut v: ui.View<Msg>) {
 
 /// Top-level draw callback shared by the live Windows app and headless layout/contrast tests.
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui_strings(s.lang)
+    if s.show_lang_setup {
+        draw_language_setup(s, t, mut v)
+        return
+    }
     let canvas_st = v.style(ui.Style { bg: .Some(c_canvas()) })
     v.row("root", ui.Box { style: canvas_st, h: .Fill }) { mut v =>
-        draw_sidebar(s, mut v)
+        draw_sidebar(s, t, mut v)
         v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("content", ui.Box { pad: ui.Insets.all(20.0), gap: 13.0 }) { mut v =>
                 if !s.banner_text.is_empty() {
-                    draw_banner(mut v, s.banner_tone, s.banner_text)
+                    draw_banner(mut v, s.banner_tone, s.banner_text, t.btn_close)
                 }
                 match s.tab {
-                    .Source => draw_source_tab(s, mut v),
-                    .Recover => draw_recover_tab(s, mut v),
-                    .Image => draw_image_tab(s, mut v),
-                    .Results => draw_results_tab(s, mut v),
+                    .Source => draw_source_tab(s, t, mut v),
+                    .Recover => draw_recover_tab(s, t, mut v),
+                    .Image => draw_image_tab(s, t, mut v),
+                    .Results => draw_results_tab(s, t, mut v),
                 }
             }
         }

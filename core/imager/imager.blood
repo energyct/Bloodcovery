@@ -34,7 +34,7 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
 
     // Pass 1: sweep sequentially in large blocks to rescue healthy areas quickly.
     let at: u64 = 0
-    bloodcovery.core.source.report_progress(ctrl, "Clonazione (passata 1)", 0, total, 0, 0)
+    bloodcovery.core.source.report_progress(ctrl, "Cloning (pass 1)", 0, total, 0, 0)
     while at < total && !bloodcovery.core.source.is_job_cancelled(ctrl) {
         let want = std.num.min(block, total - at)
         buf.clear()
@@ -60,7 +60,7 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
             },
         }
         at += want
-        bloodcovery.core.source.report_progress(ctrl, "Clonazione (passata 1)", at, total, 0, 0)
+        bloodcovery.core.source.report_progress(ctrl, "Cloning (pass 1)", at, total, 0, 0)
     }
 
     // Pass 2: revisit failed blocks with sector-level subdivision and retries.
@@ -75,14 +75,14 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
         if bloodcovery.core.source.is_job_cancelled(ctrl) {
             break
         }
-        bloodcovery.core.source.report_progress(ctrl, "Recupero settori (passata 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
+        bloodcovery.core.source.report_progress(ctrl, "Sector recovery (pass 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
         buf.clear()
         let got = bloodcovery.core.source.read_resilient(r.offset, r.len, cfg, mut buf, mut bad)
         if got > 0 {
             std.sys.Fs.write_at(out_fd, r.offset, buf.view_range(0, got))?
         }
         retried_done += r.len
-        bloodcovery.core.source.report_progress(ctrl, "Recupero settori (passata 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
+        bloodcovery.core.source.report_progress(ctrl, "Sector recovery (pass 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
     }
 
     let bad_bytes = bad.total_bad_bytes
@@ -106,7 +106,7 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
             }
         }
     }
-    bloodcovery.core.source.report_progress(ctrl, "Completato", processed, total, 0, bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, "Completed", processed, total, 0, bad_bytes)
     report
 }
 

@@ -1,6 +1,6 @@
 Package {
     name: "bloodcovery.gui"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bloodcovery.gui.main"
     caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
     deps: [
@@ -19,7 +19,7 @@ Package {
     windows: Windows {
         icon: "assets/bloodcovery.ico"
         product: "Bloodcovery"
-        description: "Recupero dati, disk imaging e file carving in Blood"
+        description: "Data recovery, two-pass disk imaging, and file carving in Blood"
         company: "Bloodcovery Project"
         copyright: "MIT"
     }

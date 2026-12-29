@@ -236,7 +236,7 @@ pub fn draw_fluent_progress_bar(mut v: ui.View<Msg>, key: str, value: f32) {
 }
 
 /// Draws a dismissible status/safety callout banner with guaranteed high contrast.
-pub fn draw_banner(mut v: ui.View<Msg>, tone: str, text: str) {
+pub fn draw_banner(mut v: ui.View<Msg>, tone: str, text: str, close_label: str) {
     let (fg, bg) = if tone == "ok" {
         (c_ok_fg(), c_ok_bg())
     } else if tone == "warn" {
@@ -266,6 +266,6 @@ pub fn draw_banner(mut v: ui.View<Msg>, tone: str, text: str) {
     })
     v.row("banner", ui.Box { style: st, align: .Center, gap: 12.0 }) { mut v =>
         v.text_box("msg", text, .Fill, .Hug, txt_st)
-        v.button_box("dismiss", "Chiudi", .Hug, .Hug, close_st, .DismissBanner)
+        v.button_box("dismiss", close_label, .Hug, .Hug, close_st, .DismissBanner)
     }
 }

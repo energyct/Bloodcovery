@@ -3,7 +3,7 @@ namespace bloodcovery.core.report
 test "encode_json and encode_dfxml produce valid structured output with XML escaping" {
     let rep = Report {
         tool: "bloodcovery",
-        version: "0.1.0",
+        version: "0.2.0",
         source: "disk<1>&\"test\".img",
         bytes_scanned: 4096,
         bad_sectors: [bloodcovery.core.source.BadRange { offset: 512, len: 512 }],

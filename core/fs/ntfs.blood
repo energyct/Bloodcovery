@@ -362,7 +362,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
         total_mft_bytes += ext_len
     }
     let done_mft_bytes: u64 = 0
-    bloodcovery.core.source.report_progress(ctrl, "Scansione NTFS ($$MFT)", 0, total_mft_bytes, 0, bad.total_bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, "Scanning NTFS ($$MFT)", 0, total_mft_bytes, 0, bad.total_bad_bytes)
 
     // Pass 1: collect directory map, live cluster ranges, and deleted file candidates.
     for (ext_off, ext_len) in extents {
@@ -372,7 +372,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 if bloodcovery.core.source.is_job_cancelled(ctrl) {
                     return []
                 }
-                bloodcovery.core.source.report_progress(ctrl, "Scansione NTFS ($$MFT)", done_mft_bytes + local, total_mft_bytes, candidates.len(), bad.total_bad_bytes)
+                bloodcovery.core.source.report_progress(ctrl, "Scanning NTFS ($$MFT)", done_mft_bytes + local, total_mft_bytes, candidates.len(), bad.total_bad_bytes)
             }
             let rec_off = ext_off + local
             let raw = bloodcovery.core.fs.read_bytes(rec_off, boot.mft_record_size, cfg, mut bad)
@@ -439,7 +439,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
             mtime_unix: m.mtime_unix,
             status,
         })
-        bloodcovery.core.source.report_progress(ctrl, "Estrazione NTFS", entries.len(), candidates.len(), entries.len(), bad.total_bad_bytes)
+        bloodcovery.core.source.report_progress(ctrl, "Extracting NTFS", entries.len(), candidates.len(), entries.len(), bad.total_bad_bytes)
     }
     entries
 }

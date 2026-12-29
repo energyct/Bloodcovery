@@ -106,7 +106,7 @@ pub fn run_on_disk_with_progress(out_dir: str, opts: Options, kinds: [bloodcover
     let win = std.bytes.Bytes.with_capacity(opts.window)
     let at = start
     let last_report: u64 = 0
-    bloodcovery.core.source.report_progress(ctrl, "Carving firme", 0, total_span, 0, 0)
+    bloodcovery.core.source.report_progress(ctrl, "Carving signatures", 0, total_span, 0, 0)
     while at < end_limit {
         if bloodcovery.core.source.is_job_cancelled(ctrl) {
             break
@@ -117,7 +117,7 @@ pub fn run_on_disk_with_progress(out_dir: str, opts: Options, kinds: [bloodcover
             let read_len = std.num.min(opts.chunk, end_limit - at)
             let _ = bloodcovery.core.source.read_resilient(at, read_len, cfg, mut chunk, mut bad)
             chunk_at = at
-            bloodcovery.core.source.report_progress(ctrl, "Carving firme", at - start, total_span, found.len(), bad.total_bad_bytes)
+            bloodcovery.core.source.report_progress(ctrl, "Carving signatures", at - start, total_span, found.len(), bad.total_bad_bytes)
             last_report = at
         }
         let rel = at - chunk_at
@@ -143,18 +143,18 @@ pub fn run_on_disk_with_progress(out_dir: str, opts: Options, kinds: [bloodcover
                 seen_hashes.insert(hash.clone())
                 found.push(Found { kind: ext, offset: at, len, name, sha256: hash, source: "carve", status })
                 next = align_up(at + len, sec)
-                bloodcovery.core.source.report_progress(ctrl, "Carving firme", std.num.min(next, end_limit) - start, total_span, found.len(), bad.total_bad_bytes)
+                bloodcovery.core.source.report_progress(ctrl, "Carving signatures", std.num.min(next, end_limit) - start, total_span, found.len(), bad.total_bad_bytes)
                 last_report = next
             }
         }
         if at >= last_report + 262144 {
-            bloodcovery.core.source.report_progress(ctrl, "Carving firme", at - start, total_span, found.len(), bad.total_bad_bytes)
+            bloodcovery.core.source.report_progress(ctrl, "Carving signatures", at - start, total_span, found.len(), bad.total_bad_bytes)
             last_report = at
         }
         at = next
     }
     let scanned = if at > start { std.num.min(at, end_limit) - start } else { 0 }
-    bloodcovery.core.source.report_progress(ctrl, "Carving firme", scanned, total_span, found.len(), bad.total_bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, "Carving signatures", scanned, total_span, found.len(), bad.total_bad_bytes)
     ScanResult { files: found, bad_sectors: move bad.ranges, bytes_scanned: scanned }
 }
 
