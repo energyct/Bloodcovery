@@ -12,3 +12,14 @@ bloodcovery-linux-*
 *.map.json
 .env
 .env*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+.secrets/
+.claude/
+*.log
+*.bak
+*.swp
+.ecc/memory/project/

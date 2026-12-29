@@ -114,13 +114,13 @@
 1. Download the binary for your platform from [**Releases**](https://github.com/energyct/Bloodcovery/releases):
    - **Windows Installer (`x86-64` GUI, recommended):** `Bloodcovery-Setup-x64.exe` — prompts you to pick one of 8 languages during setup and pre-configures Bloodcovery automatically.
    - **Windows Portable (`x86-64` GUI):** `Bloodcovery-windows-x64.exe` — displays an in-app 8-language chooser on first launch.
-   - **Linux (`ARM64` CLI):** `bloodcovery-linux-arm64`
-   - **Linux (`x86-64` CLI):** `bloodcovery-linux-x64` *(when built by the release workflow)*
+   - **Linux (`x86-64` CLI):** `bloodcovery-linux-x64` *(built automatically by CI)*
+   - **Linux (`ARM64` CLI):** `bloodcovery-linux-arm64` *(attached when provided for ARM64 releases)*
 2. Verify the download against `SHA256SUMS.txt`.
-3. On Windows, launch `Bloodcovery-windows-x64.exe` (**Run as Administrator** if reading physical drives like `\\.\PhysicalDrive1`). If Windows reports a missing `VCRUNTIME140.dll`, install the latest *Microsoft Visual C++ Redistributable (x64)*.
+3. On Windows, run `Bloodcovery-Setup-x64.exe` (recommended) or launch the portable `Bloodcovery-windows-x64.exe` (**Run as Administrator** if reading physical drives like `\\.\PhysicalDrive1`). If Windows reports a missing `VCRUNTIME140.dll`, install the latest *Microsoft Visual C++ Redistributable (x64)*.
 4. On Linux, mark the binary executable:
    ```bash
-   chmod +x bloodcovery-linux-arm64
+   chmod +x bloodcovery-linux-x64
    ```
 
 ### Option B — Build from Source
@@ -134,8 +134,17 @@ cd Bloodcovery
 # Linux CLI (set BLOOD_CPU=generic on older ARM64 CPUs such as Raspberry Pi 4)
 BLOOD_CPU=x86-64 blood build bloodcovery.main --release -o dist/bloodcovery-linux-x64
 
-# Windows x64 GUI (on Windows with Visual Studio Build Tools + LLVM clang on PATH)
-BLOOD_CPU=x86-64 blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+# Windows x64 GUI — cross-compile from Linux via xwin (used by CI)
+.github/scripts/setup_xwin.sh /tmp/xwin/sdk
+BLOOD_CC="$PWD/.github/scripts/x86_64-pc-windows-msvc-clang" BLOOD_CPU=x86-64 \
+  XWIN_SDK_DIR=/tmp/xwin/sdk VCToolsInstallDir=/tmp/xwin/sdk/crt \
+  WindowsSdkDir=/tmp/xwin/sdk/sdk UniversalCRTSdkDir=/tmp/xwin/sdk/sdk \
+  WindowsSDKVersion=10.0.26100.0 UCRTVersion=10.0.26100.0 \
+  blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
+
+# Windows x64 GUI — native Windows (pin BLOOD_CC if MinGW clang is also on PATH)
+BLOOD_CC="C:\Program Files\LLVM\bin\clang.exe" BLOOD_CPU=x86-64 \
+  blood build bloodcovery.gui.main --release --target windows-x64 -o dist/Bloodcovery-windows-x64.exe
 ```
 
 ---
@@ -156,22 +165,22 @@ Always write output to a **different drive** than the source device or image:
 
 ```bash
 # 1. Inspect partitions and filesystems (read-only)
-./bloodcovery-linux-arm64 inspect disk.img
+./bloodcovery-linux-x64 inspect disk.img
 
 # 2. Clone a failing disk in two passes with a bad-sector JSON map
-./bloodcovery-linux-arm64 image /dev/sdb /mnt/backup/clone.img --map /mnt/backup/clone.map.json
+./bloodcovery-linux-x64 image /dev/sdb /mnt/backup/clone.img --map /mnt/backup/clone.map.json
 
 # 3. Run signature-based file carving with SHA-256 deduplication
-./bloodcovery-linux-arm64 carve disk.img -o /mnt/backup/carved --types all --dedup
+./bloodcovery-linux-x64 carve disk.img -o /mnt/backup/carved --types all --dedup
 
 # 4. Run deleted-file recovery only (NTFS / FAT32 / ext4)
-./bloodcovery-linux-arm64 undelete disk.img -o /mnt/backup/undeleted
+./bloodcovery-linux-x64 undelete disk.img -o /mnt/backup/undeleted
 
 # 5. Run full recovery (undelete + carve) with JSON and DFXML 1.0 reports
-./bloodcovery-linux-arm64 recover disk.img -o /mnt/backup/recovered --format both
+./bloodcovery-linux-x64 recover disk.img -o /mnt/backup/recovered --format both
 ```
 
-Run `./bloodcovery-linux-arm64 <COMMAND> --help` for all options (`--sector`, `--retries`, `--dry-run`, `--dedup`, `--offset`, `--size`, `--force`).
+Run `./bloodcovery-linux-x64 <COMMAND> --help` for all options (`--sector`, `--retries`, `--dry-run`, `--dedup`, `--offset`, `--size`, `--force`).
 
 ---
 
@@ -209,7 +218,7 @@ Bloodcovery/
 ├── installer/
 │   └── Bloodcovery.iss          # Inno Setup 6 multi-language Windows installer script
 ├── docs/screenshots/            # Rendered UI screenshots and walkthrough GIF
-└── .github/                     # Issue/PR templates and CI/Release workflows
+└── .github/                     # Issue/PR templates, CI/Release workflows, and scripts/
 ```
 
 **Recovery Pipeline:**
@@ -234,7 +243,7 @@ See [`SECURITY.md`](SECURITY.md) for data-handling guidance and vulnerability re
 
 ## Building & Running Tests
 
-Run checks, linting, and the full 43-test suite across `core`, `cli`, and `gui`:
+Run checks, linting, and the full 54-test suite across `core`, `cli`, and `gui`:
 
 ```bash
 export PATH="$HOME/.blood/bin:$PATH"

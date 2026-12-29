@@ -16,6 +16,12 @@ priv struct BootInfo {
     mft_record_size: u64,
 }
 
+@derive(Copy)
+priv struct Interval {
+    lo: u64,
+    hi: u64,
+}
+
 priv struct MftMeta {
     record_id: u64,
     in_use: bool,
@@ -25,6 +31,8 @@ priv struct MftMeta {
     name_prio: u8,
     mtime_unix: i64,
     has_data: bool,
+    is_resident: bool,
+    is_compressed_or_encrypted: bool,
     resident_data: Vec<u8>,
     data_size: u64,
     runs: Vec<DataRun>,
@@ -46,16 +54,15 @@ priv fn parse_boot(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut
     if spc_raw == 0 {
         return .None
     }
-    let spc = if spc_raw > 128 {
+    let cluster_size = if spc_raw >= 128 {
         let shift = 256 - spc_raw
-        if shift > 24 {
+        if shift < 9 || shift > 20 {
             return .None
         }
         1u64 << shift
     } else {
-        spc_raw
+        bps * spc_raw
     }
-    let cluster_size = bps * spc
     if cluster_size == 0 || cluster_size > 1048576 {
         return .None
     }
@@ -150,12 +157,15 @@ priv fn decode_runs(d: [u8], start: u64, end: u64) -> Vec<DataRun> {
             runs.push(DataRun { lcn: 0, clusters, sparse: true })
         } else {
             let delta = read_signed_le(d, p + 1 + len_bytes, off_bytes)
-            // Guard against corrupted deltas causing overflow.
-            let next_u = cur_lcn.to_u64().wrapping_add(delta.to_u64())
-            cur_lcn = next_u.to_i64()
-            if cur_lcn < 0 {
+            // Checked signed addition to avoid wrapping across i64 bounds.
+            if delta >= 0 {
+                if cur_lcn > std.i64.MAX - delta {
+                    break
+                }
+            } else if cur_lcn < -delta {
                 break
             }
+            cur_lcn += delta
             runs.push(DataRun { lcn: cur_lcn, clusters, sparse: false })
         }
         p += 1 + len_bytes + off_bytes
@@ -207,6 +217,8 @@ priv fn parse_mft_record(record_id: u64, move raw: Vec<u8>) -> Option<MftMeta> {
         name_prio: 0u8,
         mtime_unix: 0,
         has_data: false,
+        is_resident: false,
+        is_compressed_or_encrypted: false,
         resident_data: [],
         data_size: 0,
         runs: [],
@@ -223,18 +235,19 @@ priv fn parse_mft_record(record_id: u64, move raw: Vec<u8>) -> Option<MftMeta> {
         }
         let non_res = d[off + 8]
         let name_len = d[off + 9].to_u64()
+        let attr_flags = bloodcovery.core.carve.le16(d, off + 12)
         let attr_end = off + attr_len
 
         if attr_type == 0x10 && non_res == 0u8 && attr_len >= 24 {
             let vlen = bloodcovery.core.carve.le32(d, off + 16)
             let voff = bloodcovery.core.carve.le16(d, off + 20)
-            if voff + vlen <= attr_len && vlen >= 16 {
+            if voff >= 24 && voff <= attr_len && vlen <= attr_len - voff && vlen >= 16 {
                 meta.mtime_unix = filetime_to_unix(bloodcovery.core.carve.le64(d, off + voff + 8))
             }
         } else if attr_type == 0x30 && non_res == 0u8 && attr_len >= 24 {
             let vlen = bloodcovery.core.carve.le32(d, off + 16)
             let voff = bloodcovery.core.carve.le16(d, off + 20)
-            if voff + vlen <= attr_len && vlen >= 66 {
+            if voff >= 24 && voff <= attr_len && vlen <= attr_len - voff && vlen >= 66 {
                 let p = off + voff
                 let nchars = d[p + 64].to_u64()
                 let prio = ns_priority(d[p + 65])
@@ -248,16 +261,20 @@ priv fn parse_mft_record(record_id: u64, move raw: Vec<u8>) -> Option<MftMeta> {
             if non_res == 0u8 && attr_len >= 24 {
                 let vlen = bloodcovery.core.carve.le32(d, off + 16)
                 let voff = bloodcovery.core.carve.le16(d, off + 20)
-                if voff + vlen <= attr_len {
+                if voff >= 24 && voff <= attr_len && vlen <= attr_len - voff {
                     meta.has_data = true
+                    meta.is_resident = true
+                    meta.is_compressed_or_encrypted = (attr_flags & 0x4001) != 0
                     meta.resident_data = d[off + voff..off + voff + vlen].to_vec()
                     meta.data_size = vlen
                 }
-            } else if non_res == 1u8 && attr_len >= 56 {
+            } else if non_res == 1u8 && attr_len >= 64 {
                 let runs_off = bloodcovery.core.carve.le16(d, off + 32)
                 let real_sz = bloodcovery.core.carve.le64(d, off + 48)
-                if runs_off >= 40 && off + runs_off < attr_end {
+                if runs_off >= 64 && runs_off < attr_len {
                     meta.has_data = true
+                    meta.is_resident = false
+                    meta.is_compressed_or_encrypted = (attr_flags & 0x4001) != 0
                     meta.data_size = real_sz
                     meta.runs = decode_runs(d, off + runs_off, attr_end)
                 }
@@ -299,16 +316,95 @@ priv fn build_path(id: u64, dirs: Map<u64, (u64, str)>, leaf: str) -> str {
     bloodcovery.core.fs.sanitize_rel_path(parts)
 }
 
-priv fn overlaps_live(runs: [DataRun], live: [(u64, u64)]) -> bool {
+priv fn sort_merge_intervals(move input: Vec<Interval>) -> Vec<Interval> {
+    let n = input.len()
+    if n <= 1 {
+        return input
+    }
+    let src = input
+    let tmp = Vec.with_capacity<Interval>(n)
+    for _ in 0..n {
+        tmp.push(Interval { lo: 0, hi: 0 })
+    }
+    let width: u64 = 1
+    while width < n {
+        let i: u64 = 0
+        while i < n {
+            let mid = std.num.min(i + width, n)
+            let right_end = std.num.min(i + width * 2, n)
+            let a = i
+            let b = mid
+            let k = i
+            while a < mid && b < right_end {
+                if src[a].lo <= src[b].lo {
+                    tmp[k] = src[a]
+                    a += 1
+                } else {
+                    tmp[k] = src[b]
+                    b += 1
+                }
+                k += 1
+            }
+            while a < mid {
+                tmp[k] = src[a]
+                a += 1
+                k += 1
+            }
+            while b < right_end {
+                tmp[k] = src[b]
+                b += 1
+                k += 1
+            }
+            i += width * 2
+        }
+        for idx in 0..n {
+            src[idx] = tmp[idx]
+        }
+        width = if width > std.u64.MAX / 2 { n } else { width * 2 }
+    }
+    let merged: Vec<Interval> = []
+    for iv in src {
+        if merged.is_empty() {
+            merged.push(iv)
+        } else {
+            let last_i = merged.len() - 1
+            if iv.lo <= merged[last_i].hi {
+                if iv.hi > merged[last_i].hi {
+                    merged[last_i].hi = iv.hi
+                }
+            } else {
+                merged.push(iv)
+            }
+        }
+    }
+    merged
+}
+
+priv fn overlaps_live(runs: [DataRun], live: [Interval]) -> bool {
+    if live.is_empty() {
+        return false
+    }
     for r in runs {
-        if r.sparse {
+        if r.sparse || r.lcn < 0 {
             continue
         }
         let r_start = r.lcn.to_u64()
-        let r_end = r_start + r.clusters
-        for (l_start, l_end) in live {
-            if r_start < l_end && l_start < r_end {
+        let r_end = match bloodcovery.core.source.checked_add(r_start, r.clusters) {
+            .Some(e) => e,
+            .None => std.u64.MAX,
+        }
+        let lo_idx: u64 = 0
+        let hi_idx = live.len()
+        while lo_idx < hi_idx {
+            let mid = lo_idx + (hi_idx - lo_idx) / 2
+            let iv = live[mid]
+            if r_start < iv.hi && iv.lo < r_end {
                 return true
+            }
+            if iv.hi <= r_start {
+                lo_idx = mid + 1
+            } else {
+                hi_idx = mid
             }
         }
     }
@@ -316,10 +412,8 @@ priv fn overlaps_live(runs: [DataRun], live: [(u64, u64)]) -> bool {
 }
 
 priv fn mft_extents(boot: BootInfo, vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<(u64, u64)> needs { bloodcovery.core.source.RawDisk } {
-    if boot.mft_lcn > std.u64.MAX / boot.cluster_size {
-        return []
-    }
-    let mft_start = vol_offset + boot.mft_lcn * boot.cluster_size
+    let .Some(mft_rel) = bloodcovery.core.source.checked_mul(boot.mft_lcn, boot.cluster_size) else { return [] }
+    let .Some(mft_start) = bloodcovery.core.source.checked_add(vol_offset, mft_rel) else { return [] }
     let rec0 = bloodcovery.core.fs.read_bytes(mft_start, boot.mft_record_size, cfg, mut bad)
     if parse_mft_record(0, move rec0) is .Some(m0) {
         if !m0.runs.is_empty() {
@@ -327,8 +421,12 @@ priv fn mft_extents(boot: BootInfo, vol_offset: u64, cfg: bloodcovery.core.sourc
             for r in m0.runs {
                 if !r.sparse && r.lcn >= 0 {
                     let lcn_u = r.lcn.to_u64()
-                    if lcn_u <= std.u64.MAX / boot.cluster_size && r.clusters <= std.u64.MAX / boot.cluster_size {
-                        out.push((vol_offset + lcn_u * boot.cluster_size, r.clusters * boot.cluster_size))
+                    if bloodcovery.core.source.checked_mul(lcn_u, boot.cluster_size) is .Some(off_rel) {
+                        if bloodcovery.core.source.checked_add(vol_offset, off_rel) is .Some(abs_off) {
+                            if bloodcovery.core.source.checked_mul(r.clusters, boot.cluster_size) is .Some(ext_len) {
+                                out.push((abs_off, ext_len))
+                            }
+                        }
                     }
                 }
             }
@@ -353,13 +451,17 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
     }
     let extents = mft_extents(boot, vol_offset, cfg, mut bad)
     let dirs: Map<u64, (u64, str)> = Map.new()
-    let live_ranges: Vec<(u64, u64)> = []
+    let raw_live: Vec<Interval> = []
     let candidates: Vec<(u64, MftMeta)> = []
     let max_records: u64 = 262144
     let rec_id: u64 = 0
     let total_mft_bytes: u64 = 0
     for (_, ext_len) in extents {
-        total_mft_bytes += ext_len
+        if ext_len > std.u64.MAX - total_mft_bytes {
+            total_mft_bytes = std.u64.MAX
+        } else {
+            total_mft_bytes += ext_len
+        }
     }
     let done_mft_bytes: u64 = 0
     bloodcovery.core.source.report_progress(ctrl, "Scanning NTFS ($$MFT)", 0, total_mft_bytes, 0, bad.total_bad_bytes)
@@ -374,18 +476,18 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 }
                 bloodcovery.core.source.report_progress(ctrl, "Scanning NTFS ($$MFT)", done_mft_bytes + local, total_mft_bytes, candidates.len(), bad.total_bad_bytes)
             }
-            let rec_off = ext_off + local
+            let .Some(rec_off) = bloodcovery.core.source.checked_add(ext_off, local) else { break }
             let raw = bloodcovery.core.fs.read_bytes(rec_off, boot.mft_record_size, cfg, mut bad)
             if parse_mft_record(rec_id, move raw) is .Some(m) {
-                if !m.name.is_empty() {
+                if m.is_dir && !m.name.is_empty() {
                     dirs.insert(rec_id, (m.parent_id, m.name.clone()))
                 }
                 if m.in_use {
                     for r in m.runs {
-                        if !r.sparse && r.lcn >= 0 {
+                        if !r.sparse && r.lcn >= 0 && raw_live.len() < 262144 {
                             let s = r.lcn.to_u64()
-                            if s <= std.u64.MAX - r.clusters {
-                                live_ranges.push((s, s + r.clusters))
+                            if bloodcovery.core.source.checked_add(s, r.clusters) is .Some(e) {
+                                raw_live.push(Interval { lo: s, hi: e })
                             }
                         }
                     }
@@ -396,8 +498,10 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
             local += boot.mft_record_size
             rec_id += 1
         }
-        done_mft_bytes += ext_len
+        done_mft_bytes = if ext_len > std.u64.MAX - done_mft_bytes { std.u64.MAX } else { done_mft_bytes + ext_len }
     }
+
+    let live_ranges = sort_merge_intervals(move raw_live)
 
     // Pass 2: reconstruct paths, check live-cluster overlap, extract & hash deleted files.
     let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
@@ -405,31 +509,55 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
         if bloodcovery.core.source.is_job_cancelled(ctrl) {
             break
         }
+        if !m.is_resident && m.runs.is_empty() {
+            continue
+        }
         let rel = build_path(m.parent_id, dirs, m.name)
-        let (data, confidence) = if !m.runs.is_empty() {
-            let byte_runs: Vec<(u64, u64)> = []
+        let (data, confidence) = if !m.is_resident {
+            let byte_runs: Vec<bloodcovery.core.fs.ByteRun> = []
+            let touched_bad = false
             for r in m.runs {
+                let .Some(byte_len) = bloodcovery.core.source.checked_mul(r.clusters, boot.cluster_size) else { continue }
                 if r.sparse {
-                    if r.clusters <= std.u64.MAX / boot.cluster_size {
-                        byte_runs.push((0, r.clusters * boot.cluster_size))
-                    }
+                    byte_runs.push(bloodcovery.core.fs.ByteRun { off: 0, len: byte_len, sparse: true })
                 } else if r.lcn >= 0 {
                     let lcn_u = r.lcn.to_u64()
-                    if lcn_u <= std.u64.MAX / boot.cluster_size && r.clusters <= std.u64.MAX / boot.cluster_size {
-                        byte_runs.push((vol_offset + lcn_u * boot.cluster_size, r.clusters * boot.cluster_size))
+                    if bloodcovery.core.source.checked_mul(lcn_u, boot.cluster_size) is .Some(rel_off) {
+                        if bloodcovery.core.source.checked_add(vol_offset, rel_off) is .Some(abs_off) {
+                            byte_runs.push(bloodcovery.core.fs.ByteRun { off: abs_off, len: byte_len, sparse: false })
+                        }
                     }
                 }
             }
-            let conf = if overlaps_live(m.runs, live_ranges) { "partial_overwrite" } else { "high" }
-            let buf = bloodcovery.core.fs.read_offset_len_list(byte_runs, m.data_size, cfg, mut bad)
+            let buf = bloodcovery.core.fs.read_runs(byte_runs, m.data_size, cfg, mut bad)
+            for br in byte_runs {
+                if !br.sparse && bad.overlaps(br.off, br.len) {
+                    touched_bad = true
+                }
+            }
+            let conf = if overlaps_live(m.runs, live_ranges) {
+                "partial_overwrite"
+            } else if touched_bad {
+                "partial_bad_sectors"
+            } else if m.is_compressed_or_encrypted {
+                "raw_encoded"
+            } else if buf.len() < m.data_size {
+                "truncated"
+            } else {
+                "high"
+            }
             (buf, conf)
         } else {
-            (m.resident_data.clone(), "high")
+            let conf = if m.is_compressed_or_encrypted { "raw_encoded" } else { "high" }
+            (m.resident_data.clone(), conf)
+        }
+        if data.is_empty() {
+            continue
         }
         let hash = std.enc.hex_32(std.crypto.sha256(data))
         let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, rel, data, opts.dry_run)?
         entries.push(bloodcovery.core.fs.RecoveredEntry {
-            name: m.name.clone(),
+            name: bloodcovery.core.fs.sanitize_segment(m.name),
             path: saved_path,
             fs_kind: "ntfs",
             offset: rec_off,

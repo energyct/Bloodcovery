@@ -18,18 +18,22 @@ pub struct ImageReport {
     pub total_bytes: u64,
     pub recovered_bytes: u64,
     pub bad_bytes: u64,
+    pub cancelled: bool = false,
     pub bad_ranges: Vec<bloodcovery.core.source.BadRange>,
 }
 
 /// Two-pass clone reading from `RawDisk` with optional live progress reporting and cancellation.
 pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option<str>, opts: ImageOptions, ctrl: Option<view bloodcovery.core.source.JobControl>) -> ImageReport needs { std.sys.Fs, bloodcovery.core.source.RawDisk } fails { std.sys.IoError } {
     let total = bloodcovery.core.source.RawDisk.size()?
-    let block = if opts.block_size == 0 { 65536 } else { opts.block_size }
-    let sec = if opts.sector == 0 { 512 } else { opts.sector }
+    let raw_block = if opts.block_size == 0 { 65536 } else { opts.block_size }
+    let block = std.num.max(512, std.num.min(raw_block, 16777216))
+    let raw_sec = if opts.sector == 0 { 512 } else { opts.sector }
+    let sec = std.num.max(512, std.num.min(raw_sec, 65536))
     let out_fd = std.sys.Fs.open(dest, .ReadWriteCreateTrunc)?
     defer std.sys.Fs.close(move out_fd)?
 
     let failed_chunks: Vec<bloodcovery.core.source.BadRange> = []
+    let pass1_bad_bytes: u64 = 0
     let buf = std.bytes.Bytes.with_capacity(block)
 
     // Pass 1: sweep sequentially in large blocks to rescue healthy areas quickly.
@@ -41,15 +45,17 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
         let res = try bloodcovery.core.source.RawDisk.read_at(at, want, mut buf)
         match res {
             .Ok(got) => {
-                if got > 0 {
-                    std.sys.Fs.write_at(out_fd, at, buf.view_range(0, got))?
+                let write_len = std.num.min(got, want)
+                if write_len > 0 {
+                    std.sys.Fs.write_at(out_fd, at, buf.view_range(0, write_len))?
                 }
-                if got < want {
-                    let rem = want - got
+                if write_len < want {
+                    let rem = want - write_len
                     buf.clear()
                     buf.resize(rem, 0u8)
-                    std.sys.Fs.write_at(out_fd, at + got, buf.view_of())?
-                    failed_chunks.push(bloodcovery.core.source.BadRange { offset: at + got, len: rem })
+                    std.sys.Fs.write_at(out_fd, at + write_len, buf.view_of())?
+                    failed_chunks.push(bloodcovery.core.source.BadRange { offset: at + write_len, len: rem })
+                    pass1_bad_bytes += rem
                 }
             },
             .Err(_) => {
@@ -57,10 +63,11 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
                 buf.resize(want, 0u8)
                 std.sys.Fs.write_at(out_fd, at, buf.view_of())?
                 failed_chunks.push(bloodcovery.core.source.BadRange { offset: at, len: want })
+                pass1_bad_bytes += want
             },
         }
         at += want
-        bloodcovery.core.source.report_progress(ctrl, "Cloning (pass 1)", at, total, 0, 0)
+        bloodcovery.core.source.report_progress(ctrl, "Cloning (pass 1)", at, total, 0, pass1_bad_bytes)
     }
 
     // Pass 2: revisit failed blocks with sector-level subdivision and retries.
@@ -71,6 +78,7 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
         retried_total += r.len
     }
     let retried_done: u64 = 0
+    let retried_idx: u64 = 0
     for r in failed_chunks {
         if bloodcovery.core.source.is_job_cancelled(ctrl) {
             break
@@ -78,15 +86,29 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
         bloodcovery.core.source.report_progress(ctrl, "Sector recovery (pass 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
         buf.clear()
         let got = bloodcovery.core.source.read_resilient(r.offset, r.len, cfg, mut buf, mut bad)
-        if got > 0 {
-            std.sys.Fs.write_at(out_fd, r.offset, buf.view_range(0, got))?
+        let write_len = std.num.min(got, r.len)
+        if write_len > 0 {
+            std.sys.Fs.write_at(out_fd, r.offset, buf.view_range(0, write_len))?
+        }
+        if write_len < r.len {
+            bad.record(r.offset + write_len, r.len - write_len)
         }
         retried_done += r.len
+        retried_idx += 1
         bloodcovery.core.source.report_progress(ctrl, "Sector recovery (pass 2)", retried_done, retried_total, 0, bad.total_bad_bytes)
     }
 
+    let cancelled = bloodcovery.core.source.is_job_cancelled(ctrl)
+    let processed = if cancelled { at } else { total }
+    // Ensure any failed Pass 1 chunks not yet retried in Pass 2 are preserved as bad sectors.
+    for i in retried_idx..failed_chunks.len() {
+        let r = failed_chunks[i]
+        if r.offset < processed {
+            let clamped_len = std.num.min(r.len, processed - r.offset)
+            bad.record(r.offset, clamped_len)
+        }
+    }
     let bad_bytes = bad.total_bad_bytes
-    let processed = if bloodcovery.core.source.is_job_cancelled(ctrl) { at } else { total }
     let recovered = if bad_bytes >= processed { 0 } else { processed - bad_bytes }
     let report = ImageReport {
         source: src_label.clone(),
@@ -94,19 +116,18 @@ pub fn clone_from_disk_with_progress(src_label: str, dest: str, map_path: Option
         total_bytes: total,
         recovered_bytes: recovered,
         bad_bytes,
+        cancelled,
         bad_ranges: move bad.ranges,
     }
-    if !bloodcovery.core.source.is_job_cancelled(ctrl) {
-        if map_path is .Some(p) {
-            let raw_json = std.json.encode(report)
-            let pretty = try std.json.format_pretty(raw_json)
-            match pretty {
-                .Ok(txt) => std.sys.write_text(p, txt)?,
-                .Err(_) => std.sys.write_text(p, raw_json)?,
-            }
+    if map_path is .Some(p) {
+        let raw_json = std.json.encode(report)
+        let pretty = try std.json.format_pretty(raw_json)
+        match pretty {
+            .Ok(txt) => std.sys.write_text(p, txt)?,
+            .Err(_) => std.sys.write_text(p, raw_json)?,
         }
     }
-    bloodcovery.core.source.report_progress(ctrl, "Completed", processed, total, 0, bad_bytes)
+    bloodcovery.core.source.report_progress(ctrl, if cancelled { "Cancelled" } else { "Completed" }, processed, total, 0, bad_bytes)
     report
 }
 

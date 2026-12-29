@@ -30,14 +30,23 @@ priv fn parse_boot(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut
     if (bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) || spc == 0 || num_fats == 0 || fat_sectors == 0 || root_cluster < 2 {
         return .None
     }
-    let cluster_size = bps * spc
-    if cluster_size > 1048576 {
+    let .Some(cluster_size) = bloodcovery.core.source.checked_mul(bps, spc) else { return .None }
+    if cluster_size == 0 || cluster_size > 1048576 {
         return .None
     }
-    let fat_offset = vol_offset + reserved * bps
-    let fat_bytes = fat_sectors * bps
-    let data_offset = fat_offset + num_fats * fat_bytes
-    let max_cluster = 2 + fat_bytes / 4
+    let .Some(res_bytes) = bloodcovery.core.source.checked_mul(reserved, bps) else { return .None }
+    let .Some(fat_offset) = bloodcovery.core.source.checked_add(vol_offset, res_bytes) else { return .None }
+    let .Some(fat_bytes) = bloodcovery.core.source.checked_mul(fat_sectors, bps) else { return .None }
+    let .Some(all_fats) = bloodcovery.core.source.checked_mul(num_fats, fat_bytes) else { return .None }
+    let .Some(data_offset) = bloodcovery.core.source.checked_add(fat_offset, all_fats) else { return .None }
+    let fat_entries = fat_bytes / 4
+    let disk_sz = bloodcovery.core.source.RawDisk.size() ?? 0
+    let max_cluster = fat_entries
+    if disk_sz > data_offset {
+        let data_clusters = (disk_sz - data_offset) / cluster_size
+        let disk_cap = if data_clusters > std.u64.MAX - 2 { std.u64.MAX } else { data_clusters + 2 }
+        max_cluster = std.num.min(max_cluster, disk_cap)
+    }
     .Some(BootInfo {
         bytes_per_sector: bps,
         sectors_per_cluster: spc,
@@ -55,22 +64,21 @@ priv fn cluster_off(b: BootInfo, cluster: u64) -> Option<u64> {
         return .None
     }
     let rel = cluster - 2
-    if rel > std.u64.MAX / b.cluster_size {
-        return .None
-    }
-    let off = b.data_offset + rel * b.cluster_size
-    .Some(off)
+    let .Some(byte_rel) = bloodcovery.core.source.checked_mul(rel, b.cluster_size) else { return .None }
+    bloodcovery.core.source.checked_add(b.data_offset, byte_rel)
 }
 
-priv fn read_fat_entry(b: BootInfo, cluster: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> u64 needs { bloodcovery.core.source.RawDisk } {
+priv fn read_fat_entry(b: BootInfo, cluster: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> (u64, bool) needs { bloodcovery.core.source.RawDisk } {
     if cluster >= b.max_cluster {
-        return 0x0FFFFFFF
+        return (0x0FFFFFFF, true)
     }
-    let raw = bloodcovery.core.fs.read_bytes(b.fat_offset + cluster * 4, 4, cfg, mut bad)
-    if raw.len() < 4 {
-        return 0x0FFFFFFF
+    let .Some(rel) = bloodcovery.core.source.checked_mul(cluster, 4) else { return (0x0FFFFFFF, true) }
+    let .Some(fat_off) = bloodcovery.core.source.checked_add(b.fat_offset, rel) else { return (0x0FFFFFFF, true) }
+    let raw = bloodcovery.core.fs.read_bytes(fat_off, 4, cfg, mut bad)
+    if raw.len() < 4 || bad.overlaps(fat_off, 4) {
+        return (0x0FFFFFFF, true)
     }
-    bloodcovery.core.carve.le32(raw.view_of(), 0) & 0x0FFFFFFF
+    (bloodcovery.core.carve.le32(raw.view_of(), 0) & 0x0FFFFFFF, false)
 }
 
 priv fn lfn_fragment(entry: [u8]) -> str {
@@ -105,38 +113,48 @@ priv fn join_lfn(mut parts: Vec<str>) -> str {
     full
 }
 
-priv fn read_chain(b: BootInfo, start: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, max_bytes: u64) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
+priv fn read_chain(b: BootInfo, start: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, max_bytes: u64, ctrl: Option<view bloodcovery.core.source.JobControl>) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
     let out = std.bytes.Bytes.new()
     let seen: Set<u64> = Set.new()
     let cur = start
-    while cur >= 2 && cur < 0x0FFFFFF8 && cur < b.max_cluster && !seen.contains(cur) && out.len() < max_bytes {
+    while cur >= 2 && cur < 0x0FFFFFF8 && cur < b.max_cluster && !seen.contains(cur) && out.len() < max_bytes && !bloodcovery.core.source.is_job_cancelled(ctrl) {
         seen.insert(cur)
         if cluster_off(b, cur) is .Some(off) {
             let want = std.num.min(b.cluster_size, max_bytes - out.len())
-            let _ = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+            let got = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+            if got == 0 {
+                break
+            }
         } else {
             break
         }
-        cur = read_fat_entry(b, cur, cfg, mut bad)
+        let (next_entry, unreadable) = read_fat_entry(b, cur, cfg, mut bad)
+        if unreadable {
+            break
+        }
+        cur = next_entry
     }
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn read_deleted_data(b: BootInfo, first_cluster: u64, file_size: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> (Vec<u8>, str) needs { bloodcovery.core.source.RawDisk } {
+priv fn read_deleted_data(b: BootInfo, first_cluster: u64, file_size: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, ctrl: Option<view bloodcovery.core.source.JobControl>) -> (Vec<u8>, str) needs { bloodcovery.core.source.RawDisk } {
     if first_cluster < 2 || first_cluster >= b.max_cluster {
         return ([], "low")
     }
-    let first_fat = read_fat_entry(b, first_cluster, cfg, mut bad)
-    if first_fat != 0 && first_fat < 0x0FFFFFF8 {
+    let (first_fat, first_unreadable) = read_fat_entry(b, first_cluster, cfg, mut bad)
+    if first_fat != 0 && first_fat < 0x0FFFFFF8 && !first_unreadable {
         // Cluster chain is still marked allocated -> potential overwrite or partial unlink.
-        return (read_chain(b, first_cluster, cfg, mut bad, file_size), "partial_overwrite")
+        return (read_chain(b, first_cluster, cfg, mut bad, file_size, ctrl), "partial_overwrite")
     }
-    let out = std.bytes.Bytes.with_capacity(file_size)
+    let out = std.bytes.Bytes.with_capacity(std.num.min(file_size, 65536))
     let cur = first_cluster
     let overwritten = false
-    while out.len() < file_size && cur < b.max_cluster {
-        let entry = read_fat_entry(b, cur, cfg, mut bad)
-        if entry != 0 && cur != first_cluster {
+    let touched_bad = first_unreadable
+    while out.len() < file_size && cur < b.max_cluster && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+        let (entry, fat_unreadable) = read_fat_entry(b, cur, cfg, mut bad)
+        if fat_unreadable {
+            touched_bad = true
+        } else if entry != 0 && cur != first_cluster {
             overwritten = true
         }
         let .Some(off) = cluster_off(b, cur) else {
@@ -144,10 +162,24 @@ priv fn read_deleted_data(b: BootInfo, first_cluster: u64, file_size: u64, cfg: 
             break
         }
         let want = std.num.min(b.cluster_size, file_size - out.len())
-        let _ = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+        let got = bloodcovery.core.source.read_resilient(off, want, cfg, mut out, mut bad)
+        if bad.overlaps(off, want) {
+            touched_bad = true
+        }
+        if got == 0 {
+            break
+        }
         cur += 1
     }
-    let conf = if overwritten { "partial_overwrite" } else { "high" }
+    let conf = if overwritten {
+        "partial_overwrite"
+    } else if touched_bad {
+        "partial_bad_sectors"
+    } else if out.len() < file_size {
+        "truncated"
+    } else {
+        "high"
+    }
     (std.bytes.Bytes.into_vec(move out), conf)
 }
 
@@ -162,13 +194,15 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
     let entries: Vec<bloodcovery.core.fs.RecoveredEntry> = []
     bloodcovery.core.source.report_progress(ctrl, "Scanning FAT32", 0, 0, 0, bad.total_bad_bytes)
 
-    while !queue.is_empty() && !bloodcovery.core.source.is_job_cancelled(ctrl) {
-        let (dir_cluster, dir_parts) = queue.pop() ?? (0, [])
-        if dir_cluster < 2 || visited.contains(dir_cluster) {
+    while !queue.is_empty() && visited.len() < 65536 && !bloodcovery.core.source.is_job_cancelled(ctrl) {
+        let .Ok((dir_cluster, dir_parts)) = try queue.pop() else {
+            break
+        }
+        if dir_cluster < 2 || dir_cluster >= b.max_cluster || visited.contains(dir_cluster) {
             continue
         }
         visited.insert(dir_cluster)
-        let dir_bytes = read_chain(b, dir_cluster, cfg, mut bad, 16777216)
+        let dir_bytes = read_chain(b, dir_cluster, cfg, mut bad, 16777216, ctrl)
         let d = dir_bytes.view_of()
         let live_lfn: Vec<str> = []
         let del_lfn: Vec<str> = []
@@ -183,9 +217,13 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
             let is_del = first == 0xE5u8
             if attr == 0x0Fu8 {
                 if is_del {
-                    del_lfn.push(lfn_fragment(e))
+                    if del_lfn.len() < 20 {
+                        del_lfn.push(lfn_fragment(e))
+                    }
                 } else {
-                    live_lfn.push(lfn_fragment(e))
+                    if live_lfn.len() < 20 {
+                        live_lfn.push(lfn_fragment(e))
+                    }
                 }
                 off += 32
                 continue
@@ -219,21 +257,28 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
             del_lfn = []
 
             if is_dir && !is_del {
-                if name != "." && name != ".." && first_cluster >= 2 && !visited.contains(first_cluster) {
+                if name != "." && name != ".." && first_cluster >= 2 && first_cluster < b.max_cluster && dir_parts.len() < 128 && !visited.contains(first_cluster) {
                     let sub_parts = dir_parts.clone()
                     sub_parts.push(name)
                     queue.push((first_cluster, sub_parts))
                 }
             } else if is_del && !is_dir && file_size > 0 && file_size <= opts.max_file_bytes {
-                let (data, conf) = read_deleted_data(b, first_cluster, file_size, cfg, mut bad)
+                let .Some(entry_off) = cluster_off(b, first_cluster) else {
+                    off += 32
+                    continue
+                }
+                let (data, conf) = read_deleted_data(b, first_cluster, file_size, cfg, mut bad, ctrl)
+                if data.is_empty() {
+                    off += 32
+                    continue
+                }
                 let hash = std.enc.hex_32(std.crypto.sha256(data))
                 let parts = dir_parts.clone()
                 parts.push(name.clone())
                 let rel = bloodcovery.core.fs.sanitize_rel_path(parts)
                 let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, rel, data, opts.dry_run)?
-                let entry_off = cluster_off(b, first_cluster) ?? vol_offset
                 entries.push(bloodcovery.core.fs.RecoveredEntry {
-                    name,
+                    name: bloodcovery.core.fs.sanitize_segment(name),
                     path: saved_path,
                     fs_kind: "fat32",
                     offset: entry_off,

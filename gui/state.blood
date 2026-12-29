@@ -1,6 +1,11 @@
 /// Single-source-of-truth state, messages, safety guards, and format helpers for Bloodcovery GUI.
 namespace bloodcovery.gui
 
+/// Canonical GUI version matching `gui/package.blood`.
+pub fn app_version() -> str {
+    "0.2.0"
+}
+
 /// Top-level navigation tabs in the left sidebar.
 @derive(Copy, Eq, Show)
 pub enum NavTab {
@@ -60,6 +65,8 @@ pub enum WorkerDone {
         bad: Vec<bloodcovery.core.source.BadRange>,
         bytes_scanned: u64,
         out_dir: str,
+        dry_run: bool,
+        export_dfxml: bool,
         cancelled: bool,
         err: str,
     },
@@ -101,6 +108,7 @@ pub enum Msg {
     NewScan,
     SelectLanguage(Lang),
     ConfirmLanguageSetup,
+    CancelLanguagePicker,
     OpenLanguagePicker,
     DismissBanner,
     Tick,
@@ -110,6 +118,7 @@ pub enum Msg {
 /// Complete GUI application state.
 pub struct AppState {
     pub lang: Lang = .En,
+    pub prev_lang: Option<Lang> = .None,
     pub show_lang_setup: bool = false,
     pub tab: NavTab = .Source,
     pub icon: ui.ImageId = ui.ImageId.none(),
@@ -142,6 +151,8 @@ pub struct AppState {
     pub bytes_scanned: u64 = 0,
     pub last_output_dir: str = "",
     pub last_imaged_path: str = "",
+    pub last_run_dry: bool = false,
+    pub last_export_dfxml: bool = true,
     pub result_filter: ResultFilter = .All,
     pub banner_tone: str = "",
     pub banner_text: str = "",
@@ -242,17 +253,17 @@ pub fn short_hash(h: str) -> str {
 
 /// Case-insensitive substring filter used in the Results table.
 priv fn lower_ascii(s: str) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.with_capacity(s.len())
     let bs: [u8] = s
     for i in 0..bs.len() {
         let b = bs[i]
         if b >= 0x41u8 && b <= 0x5Au8 {
             out.push_byte(b + 32u8)
-        } else if b < 0x80u8 {
+        } else {
             out.push_byte(b)
         }
     }
-    out
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Filters `results` by `ResultFilter` and optional search query substring.
@@ -305,6 +316,7 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.job_kind = .None
             s.progress_phase = ""
             if !err.is_empty() {
+                reset_source_inspection(mut s)
                 set_banner(mut s, "danger", msg_inspect_err(s.lang, err))
                 return true
             }
@@ -314,20 +326,36 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.selected_partition = -1
             s.inspected_once = true
             let count = s.volumes.len()
-            if count == 0 {
+            let bad_total: u64 = 0
+            for b in s.bad_sectors {
+                bad_total += b.len
+            }
+            if bad_total > 0 {
+                set_banner(mut s, "warn", msg_inspect_bad(s.lang, format_bytes(size), count, format_bytes(bad_total)))
+            } else if count == 0 {
                 set_banner(mut s, "info", msg_inspect_empty(s.lang, format_bytes(size)))
             } else {
                 set_banner(mut s, "ok", msg_inspect_ok(s.lang, format_bytes(size), count))
             }
             true
         },
-        .Recovered { gen, entries, bad, bytes_scanned, out_dir, cancelled, err } => {
+        .Recovered { gen, entries, bad, bytes_scanned, out_dir, dry_run, export_dfxml, cancelled, err } => {
             if gen != s.job_gen {
                 return false
             }
             s.job_kind = .None
             s.progress_phase = ""
             if !err.is_empty() {
+                if !entries.is_empty() || !bad.is_empty() {
+                    s.results = move entries
+                    s.bad_sectors = move bad
+                    s.bytes_scanned = bytes_scanned
+                    s.last_output_dir = out_dir
+                    s.last_run_dry = dry_run
+                    s.last_export_dfxml = export_dfxml
+                    s.result_filter = .All
+                    s.search_field.set("")
+                }
                 set_banner(mut s, "danger", msg_recover_err(s.lang, err))
                 return true
             }
@@ -335,9 +363,21 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             s.bad_sectors = move bad
             s.bytes_scanned = bytes_scanned
             s.last_output_dir = out_dir
+            s.last_run_dry = dry_run
+            s.last_export_dfxml = export_dfxml
+            s.result_filter = .All
+            s.search_field.set("")
             s.tab = .Results
+            let bad_total: u64 = 0
+            for b in s.bad_sectors {
+                bad_total += b.len
+            }
             if cancelled {
                 set_banner(mut s, "warn", msg_recover_cancelled(s.lang, s.results.len()))
+            } else if dry_run {
+                set_banner(mut s, "warn", msg_recover_dry_ok(s.lang, s.results.len(), format_bytes(bytes_scanned)))
+            } else if bad_total > 0 {
+                set_banner(mut s, "warn", msg_recover_warn(s.lang, s.results.len(), format_bytes(bytes_scanned), format_bytes(bad_total)))
             } else {
                 set_banner(mut s, "ok", msg_recover_ok(s.lang, s.results.len(), format_bytes(bytes_scanned)))
             }
@@ -356,13 +396,15 @@ pub fn apply_worker_done(mut s: AppState, move done: WorkerDone) -> bool {
             if move report is .Some(rep) {
                 s.last_imaged_path = rep.dest.clone()
                 s.bad_sectors = move rep.bad_ranges
-                if cancelled {
+                if cancelled || rep.cancelled {
                     set_banner(mut s, "warn", msg_image_cancelled(s.lang, format_bytes(rep.recovered_bytes), format_bytes(rep.total_bytes)))
                 } else if rep.bad_bytes > 0 {
                     set_banner(mut s, "warn", msg_image_warn(s.lang, format_bytes(rep.bad_bytes), rep.dest))
                 } else {
                     set_banner(mut s, "ok", msg_image_ok(s.lang, format_bytes(rep.total_bytes), rep.dest))
                 }
+            } else {
+                set_banner(mut s, "danger", msg_worker_disconnected(s.lang))
             }
             true
         },
@@ -374,6 +416,9 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
     match move msg {
         .SelectTab(t) => s.tab = t,
         .SourceChanged(ch) => {
+            if !(s.job_kind is .None) {
+                return
+            }
             let before = s.source_field.value.clone()
             let _ = s.source_field.apply_change(ch)
             if s.source_field.value != before {
@@ -381,9 +426,15 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
             }
         },
         .OutputChanged(ch) => {
+            if !(s.job_kind is .None) {
+                return
+            }
             let _ = s.output_field.apply_change(ch)
         },
         .ImageDestChanged(ch) => {
+            if !(s.job_kind is .None) {
+                return
+            }
             let _ = s.image_dest_field.apply_change(ch)
         },
         .SearchChanged(ch) => {
@@ -399,9 +450,22 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
             }
             s.banner_text = ""
         },
-        .SelectPartition(ix) => s.selected_partition = ix,
-        .SelectMode(m) => s.mode = m,
+        .SelectPartition(ix) => {
+            if !(s.job_kind is .None) {
+                return
+            }
+            s.selected_partition = ix
+        },
+        .SelectMode(m) => {
+            if !(s.job_kind is .None) {
+                return
+            }
+            s.mode = m
+        },
         .ToggleFormat(idx) => {
+            if !(s.job_kind is .None) {
+                return
+            }
             if idx == 0u8 {
                 s.formats.images = !s.formats.images
             } else if idx == 1u8 {
@@ -414,12 +478,36 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
                 s.formats.databases = !s.formats.databases
             }
         },
-        .ToggleDedup => s.dedup = !s.dedup,
-        .ToggleDryRun => s.dry_run = !s.dry_run,
-        .ToggleDfxml => s.export_dfxml = !s.export_dfxml,
-        .SetRetries(r) => s.retries = r,
-        .SetBlockSize(b) => s.block_size = b,
-        .SetSectorSize(sec) => s.sector_size = sec,
+        .ToggleDedup => {
+            if s.job_kind is .None {
+                s.dedup = !s.dedup
+            }
+        },
+        .ToggleDryRun => {
+            if s.job_kind is .None {
+                s.dry_run = !s.dry_run
+            }
+        },
+        .ToggleDfxml => {
+            if s.job_kind is .None {
+                s.export_dfxml = !s.export_dfxml
+            }
+        },
+        .SetRetries(r) => {
+            if s.job_kind is .None {
+                s.retries = r
+            }
+        },
+        .SetBlockSize(b) => {
+            if s.job_kind is .None {
+                s.block_size = b
+            }
+        },
+        .SetSectorSize(sec) => {
+            if s.job_kind is .None {
+                s.sector_size = sec
+            }
+        },
         .SetResultFilter(f) => s.result_filter = f,
         .UseClonedImage => {
             if !(s.job_kind is .None) {
@@ -439,17 +527,30 @@ pub fn apply_pure(mut s: AppState, move msg: Msg) {
             s.results = []
             s.bad_sectors = []
             s.bytes_scanned = 0
+            s.last_output_dir = ""
+            s.last_run_dry = false
             s.result_filter = .All
             s.search_field.set("")
             s.tab = .Source
             s.banner_text = ""
         },
         .SelectLanguage(l) => s.lang = l,
-        .ConfirmLanguageSetup => s.show_lang_setup = false,
+        .ConfirmLanguageSetup => {
+            s.prev_lang = .None
+            s.show_lang_setup = false
+        },
+        .CancelLanguagePicker => {
+            if s.prev_lang is .Some(prev) {
+                s.lang = prev
+            }
+            s.prev_lang = .None
+            s.show_lang_setup = false
+        },
         .OpenLanguagePicker => {
             if !(s.job_kind is .None) {
                 return
             }
+            s.prev_lang = .Some(s.lang)
             s.show_lang_setup = true
         },
         .DismissBanner => s.banner_text = "",

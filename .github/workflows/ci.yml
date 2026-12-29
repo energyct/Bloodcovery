@@ -22,6 +22,7 @@ concurrency:
 env:
   BLOOD_VERSION: "v0.0.26"
   BLOOD_LINUX_ARCHIVE: "blood-0.0.26-linux-x86_64.tar.gz"
+  BLOOD_LINUX_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
 
 jobs:
   quick-checks:
@@ -29,9 +30,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - name: Validate manifests, icon assets, and safety invariants
+      - name: Validate manifests, version parity, icon assets, and safety invariants
         run: |
           python3 - <<'PY'
           import pathlib, re, struct
@@ -44,6 +47,16 @@ jobs:
           core_manifest = (root / "core/package.blood").read_text(encoding="utf-8")
           assert "ffi:" not in core_manifest, "core/package.blood must remain pure Blood with zero FFI"
           print("OK core zero-FFI invariant")
+
+          ver_re = re.compile(r'version:\s*"([^"]+)"')
+          core_ver = ver_re.search(core_manifest).group(1)
+          for p in ("cli/package.blood", "gui/package.blood"):
+              v = ver_re.search((root / p).read_text(encoding="utf-8")).group(1)
+              assert v == core_ver, f"version mismatch in {p}: {v} != {core_ver}"
+          assert f'"{core_ver}"' in (root / "cli/main.blood").read_text(encoding="utf-8"), "cli/main.blood version mismatch"
+          assert f'"{core_ver}"' in (root / "gui/state.blood").read_text(encoding="utf-8"), "gui/state.blood version mismatch"
+          assert f"AppVersion={core_ver}" in (root / "installer/Bloodcovery.iss").read_text(encoding="utf-8"), "Bloodcovery.iss version mismatch"
+          print(f"OK version parity ({core_ver})")
 
           png = (root / "assets/bloodcovery.png").read_bytes()
           assert png[:8] == b"\x89PNG\r\n\x1a\n", "invalid PNG signature"
@@ -62,15 +75,23 @@ jobs:
               re.compile(r"/root/"),
               re.compile(r"\bdietpi\b", re.IGNORECASE),
               re.compile(r"\b192\.168\."),
-              re.compile(r"\bgh[op]_[A-Za-z0-9]{20,}\b"),
+              re.compile(r"\bgh[opsu]_[A-Za-z0-9]{20,}\b"),
+              re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+              re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
               re.compile(r"BEGIN [A-Z0-9 ]+ KEY"),
           ]
+          scan_files = []
           for folder in ("core", "cli", "gui"):
-              for bf in sorted((root / folder).rglob("*.blood")):
-                  text = bf.read_text(encoding="utf-8")
-                  for pat in bad_patterns:
-                      assert not pat.search(text), f"forbidden pattern {pat.pattern!r} in {bf}"
-          print("OK source sanitization invariants")
+              scan_files.extend(sorted((root / folder).rglob("*.blood")))
+          scan_files.extend(sorted((root / "installer").rglob("*.iss")))
+          scan_files.extend(sorted((root / ".github/scripts").glob("*")))
+          for bf in scan_files:
+              if not bf.is_file():
+                  continue
+              text = bf.read_text(encoding="utf-8")
+              for pat in bad_patterns:
+                  assert not pat.search(text), f"forbidden pattern {pat.pattern!r} in {bf}"
+          print(f"OK source sanitization invariants ({len(scan_files)} files)")
           PY
 
   test-and-build-linux:
@@ -78,22 +99,24 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Clang and LLD
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
 
-      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (pinned SHA-256 verified)
         run: |
-          mkdir -p /tmp/blood-dl /tmp/blood-dist
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
-          cd /tmp/blood-dl
-          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
-          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
-          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          DL_DIR="${RUNNER_TEMP}/blood-dl"
+          DIST_DIR="${RUNNER_TEMP}/blood-dist"
+          mkdir -p "${DL_DIR}" "${DIST_DIR}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "${DL_DIR}/${BLOOD_LINUX_ARCHIVE}"
+          echo "${BLOOD_LINUX_SHA256}  ${DL_DIR}/${BLOOD_LINUX_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${DL_DIR}/${BLOOD_LINUX_ARCHIVE}" -C "${DIST_DIR}"
+          BLOOD_BIN="$(find "${DIST_DIR}" -type f -name blood -executable | head -n 1)"
           test -n "${BLOOD_BIN}"
           echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
           "${BLOOD_BIN}" --version
@@ -119,7 +142,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Clang and LLD
         run: |
@@ -128,36 +153,36 @@ jobs:
           clang --version
           lld-link --version
 
-      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (pinned SHA-256 verified)
         run: |
-          mkdir -p /tmp/blood-dl /tmp/blood-dist
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "/tmp/blood-dl/${BLOOD_LINUX_ARCHIVE}"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/SHA256SUMS.txt" -o /tmp/blood-dl/SHA256SUMS.txt
-          cd /tmp/blood-dl
-          grep "  ${BLOOD_LINUX_ARCHIVE}$" SHA256SUMS.txt | sha256sum -c -
-          tar -xzf "${BLOOD_LINUX_ARCHIVE}" -C /tmp/blood-dist
-          BLOOD_BIN="$(find /tmp/blood-dist -type f -name blood -executable | head -n 1)"
+          DL_DIR="${RUNNER_TEMP}/blood-dl"
+          DIST_DIR="${RUNNER_TEMP}/blood-dist"
+          mkdir -p "${DL_DIR}" "${DIST_DIR}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${BLOOD_LINUX_ARCHIVE}" -o "${DL_DIR}/${BLOOD_LINUX_ARCHIVE}"
+          echo "${BLOOD_LINUX_SHA256}  ${DL_DIR}/${BLOOD_LINUX_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${DL_DIR}/${BLOOD_LINUX_ARCHIVE}" -C "${DIST_DIR}"
+          BLOOD_BIN="$(find "${DIST_DIR}" -type f -name blood -executable | head -n 1)"
           test -n "${BLOOD_BIN}"
           echo "$(dirname "${BLOOD_BIN}")" >> "${GITHUB_PATH}"
           "${BLOOD_BIN}" --version
 
       - name: Cache xwin MSVC CRT and Windows SDK
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: /tmp/xwin/sdk
-          key: xwin-0.10.0-vs17-sdk10.0.26100-x86_64-v1
+          path: ${{ runner.temp }}/xwin/sdk
+          key: ci-xwin-0.10.0-vs17-sdk10.0.26100-x86_64-v1
 
       - name: Setup xwin MSVC CRT and Windows SDK
-        run: .github/scripts/setup_xwin.sh /tmp/xwin/sdk
+        run: .github/scripts/setup_xwin.sh "${RUNNER_TEMP}/xwin/sdk"
 
       - name: Build and verify Windows x64 GUI executable
         env:
           BLOOD_CC: "${{ github.workspace }}/.github/scripts/x86_64-pc-windows-msvc-clang"
           BLOOD_CPU: "x86-64"
-          XWIN_SDK_DIR: "/tmp/xwin/sdk"
-          VCToolsInstallDir: "/tmp/xwin/sdk/crt"
-          WindowsSdkDir: "/tmp/xwin/sdk/sdk"
-          UniversalCRTSdkDir: "/tmp/xwin/sdk/sdk"
+          XWIN_SDK_DIR: "${{ runner.temp }}/xwin/sdk"
+          VCToolsInstallDir: "${{ runner.temp }}/xwin/sdk/crt"
+          WindowsSdkDir: "${{ runner.temp }}/xwin/sdk/sdk"
+          UniversalCRTSdkDir: "${{ runner.temp }}/xwin/sdk/sdk"
           WindowsSDKVersion: "10.0.26100.0"
           UCRTVersion: "10.0.26100.0"
         run: |

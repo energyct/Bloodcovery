@@ -96,10 +96,10 @@ priv fn run_undelete_pass(req: JobRequest, out_dir: str, ctrl: Option<view blood
 
 /// Runs recovery (undelete, carving, or both) and writes JSON/DFXML reports.
 pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.source.JobControl>) -> WorkerDone needs { std.sys.Fs } {
-    let res: Result<(Vec<bloodcovery.core.report.ReportEntry>, Vec<bloodcovery.core.source.BadRange>, u64), std.sys.IoError> = try {
-        let entries: Vec<bloodcovery.core.report.ReportEntry> = []
-        let bad_all: Vec<bloodcovery.core.source.BadRange> = []
-        let bytes_scanned: u64 = 0
+    let entries: Vec<bloodcovery.core.report.ReportEntry> = []
+    let bad_map = bloodcovery.core.source.BadMap.new()
+    let bytes_scanned: u64 = 0
+    let res: Result<(), std.sys.IoError> = try {
         let want_undelete = !(req.mode is .CarveOnly)
         let want_carve = !(req.mode is .UndeleteOnly)
         if want_undelete {
@@ -109,9 +109,7 @@ pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.sourc
             for e in found {
                 entries.push(bloodcovery.core.report.from_undeleted(e))
             }
-            for b in bad_u {
-                bad_all.push(b)
-            }
+            bad_map.merge_from(bad_u)
         }
         if want_carve && !bloodcovery.core.source.is_job_cancelled(ctrl) {
             let carve_dir = if want_undelete { std.path.join(req.output_dir, "carved") } else { req.output_dir.clone() }
@@ -130,40 +128,44 @@ pub fn execute_recover(req: JobRequest, ctrl: Option<view bloodcovery.core.sourc
                 for f in cres.files {
                     entries.push(bloodcovery.core.report.from_carved(f))
                 }
-                for b in cres.bad_sectors {
-                    bad_all.push(b)
-                }
+                bad_map.merge_from(cres.bad_sectors)
             }
         }
+        let cancelled_now = bloodcovery.core.source.is_job_cancelled(ctrl)
         let rep = bloodcovery.core.report.Report {
             tool: "bloodcovery",
-            version: "0.2.0",
+            version: app_version(),
             source: req.source.clone(),
             bytes_scanned,
-            bad_sectors: bad_all.clone(),
+            cancelled: cancelled_now,
+            dry_run: req.dry_run,
+            bad_sectors: bad_map.ranges.clone(),
             entries: entries.clone(),
         }
         let fmt = if req.export_dfxml { "both" } else { "json" }
         bloodcovery.core.report.write_reports(req.output_dir, rep, fmt)?
-        (entries, bad_all, bytes_scanned)
     }
     let cancelled = bloodcovery.core.source.is_job_cancelled(ctrl)
     match res {
-        .Ok((entries, bad, bytes_scanned)) => WorkerDone.Recovered {
+        .Ok(_) => WorkerDone.Recovered {
             gen: req.gen,
             entries,
-            bad,
+            bad: move bad_map.ranges,
             bytes_scanned,
             out_dir: req.output_dir.clone(),
+            dry_run: req.dry_run,
+            export_dfxml: req.export_dfxml,
             cancelled,
             err: "",
         },
         .Err(std.sys.IoError { path, kind }) => WorkerDone.Recovered {
             gen: req.gen,
-            entries: [],
-            bad: [],
-            bytes_scanned: 0,
+            entries,
+            bad: move bad_map.ranges,
+            bytes_scanned,
             out_dir: req.output_dir.clone(),
+            dry_run: req.dry_run,
+            export_dfxml: req.export_dfxml,
             cancelled,
             err: msg_io_err(req.lang, "$kind", path),
         },
@@ -197,6 +199,6 @@ pub fn execute_job(req: JobRequest, ctrl: Option<view bloodcovery.core.source.Jo
         .Inspecting => execute_inspect(req, ctrl),
         .Recovering => execute_recover(req, ctrl),
         .Imaging => execute_image(req, ctrl),
-        .None => WorkerDone.Inspected { gen: req.gen, size: 0, volumes: [], bad: [], err: "" },
+        .None => WorkerDone.Inspected { gen: req.gen, size: 0, volumes: [], bad: [], err: "no job requested" },
     }
 }

@@ -52,3 +52,14 @@ test "cli unknown subcommand exits 2" {
         assert dispatch(["bogus"]) == 2
     }
 }
+
+test "cli validates format, fs, partition range, and map safety upfront" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("src.img", Vec.filled(4096, 0u8))?
+        assert dispatch(["carve", "src.img", "-o", "out_f", "--format", "yaml"]) == 2
+        assert dispatch(["undelete", "src.img", "-o", "out_u", "--fs", "btrfs"]) == 2
+        assert dispatch(["undelete", "src.img", "-o", "out_p", "--partition", "9"]) == 2
+        assert dispatch(["recover", "src.img", "-o", "out_r", "--format", "invalid"]) == 2
+        assert dispatch(["image", "src.img", "dst.img", "--map", "src.img"]) == 2
+    }
+}

@@ -53,12 +53,14 @@ pub fn detect_fs_at(offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut ba
             return (.Fat32, lbl)
         }
     }
-    let sb = read_bytes(offset + 1024, 1024, cfg, mut bad)
-    if sb.len() >= 1024 {
-        let magic = bloodcovery.core.carve.le16(sb.view_of(), 56)
-        if magic == 0xEF53 {
-            let lbl = decode_cstr_lossy(sb.view_of()[120..136]).trim()
-            return (.Ext4, lbl)
+    if bloodcovery.core.source.checked_add(offset, 1024) is .Some(sb_off) {
+        let sb = read_bytes(sb_off, 1024, cfg, mut bad)
+        if sb.len() >= 1024 {
+            let magic = bloodcovery.core.carve.le16(sb.view_of(), 56)
+            if magic == 0xEF53 {
+                let lbl = decode_cstr_lossy(sb.view_of()[120..136]).trim()
+                return (.Ext4, lbl)
+            }
         }
     }
     (.Unknown, "")
@@ -75,7 +77,7 @@ pub fn parse_gpt(cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.c
         return []
     }
     let hdr_size = bloodcovery.core.carve.le32(hdr.view_of(), 12)
-    if hdr_size < 92 || hdr_size > 512 {
+    if hdr_size < 92 || hdr_size > 512 || hdr_size > hdr.len() {
         return []
     }
     let stored_crc = bloodcovery.core.carve.le32(hdr.view_of(), 16).to_u32()
@@ -114,7 +116,11 @@ pub fn parse_gpt(cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.c
             continue
         }
         let off = first_lba * sec
-        let sectors = last_lba - first_lba + 1
+        let span = last_lba - first_lba
+        if span == std.u64.MAX {
+            continue
+        }
+        let sectors = span + 1
         let sz = if sectors > std.u64.MAX / sec { 0 } else { sectors * sec }
         let gpt_name = decode_utf16le(table.view_of()[base + 56..base + 128], true).trim()
         let (fs_kind, fs_lbl) = detect_fs_at(off, cfg, mut bad)

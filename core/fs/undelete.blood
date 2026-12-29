@@ -75,11 +75,7 @@ pub fn decode_utf16le(data: [u8], stop_on_nul: bool) -> str {
         }
         i += 2
     }
-    let res = try out.to_str()
-    match res {
-        .Ok(s) => s,
-        .Err(_) => "",
-    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Decodes an ASCII/UTF-8 C-string field from disk bytes, stopping at NUL.
@@ -88,25 +84,104 @@ pub fn decode_cstr_lossy(data: [u8]) -> str {
     std.text.from_utf8_lossy(data[0..end])
 }
 
-/// Sanitizes a single path segment so it is safe on both Windows and Linux filesystems.
-pub fn sanitize_segment(raw: str) -> str {
-    let bs: [u8] = raw.trim()
-    let out = std.bytes.Bytes.with_capacity(bs.len())
+priv fn is_windows_reserved_name(name: str) -> bool {
+    let bs: [u8] = name
+    let dot_idx = bs.len()
     for i in 0..bs.len() {
+        if bs[i] == 0x2Eu8 {
+            dot_idx = i
+            break
+        }
+    }
+    let stem_end = dot_idx
+    while stem_end > 0 && bs[stem_end - 1] == 0x20u8 {
+        stem_end -= 1
+    }
+    let upper = ""
+    for i in 0..stem_end {
+        let b = bs[i]
+        if b >= 128u8 {
+            return false
+        } else if b >= 0x61u8 && b <= 0x7Au8 {
+            upper.push_byte(b - 32u8)
+        } else {
+            upper.push_byte(b)
+        }
+    }
+    match upper {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$" => true,
+        "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" => true,
+        "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9" => true,
+        _ => false,
+    }
+}
+
+priv fn strip_bidi_and_zw(bs: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let i: u64 = 0
+    while i < bs.len() {
+        if i + 2 < bs.len() && bs[i] == 0xE2u8 && bs[i + 1] == 0x80u8 {
+            let b2 = bs[i + 2]
+            if (b2 >= 0x8Bu8 && b2 <= 0x8Fu8) || (b2 >= 0xAAu8 && b2 <= 0xAEu8) {
+                i += 3
+                continue
+            }
+        }
+        if i + 2 < bs.len() && bs[i] == 0xE2u8 && bs[i + 1] == 0x81u8 && bs[i + 2] >= 0xA6u8 && bs[i + 2] <= 0xA9u8 {
+            i += 3
+            continue
+        }
+        if i + 2 < bs.len() && bs[i] == 0xEFu8 && bs[i + 1] == 0xBBu8 && bs[i + 2] == 0xBFu8 {
+            i += 3
+            continue
+        }
         let b = bs[i]
         if b < 0x20u8 || b == 0x7Fu8 || b == 0x2Fu8 || b == 0x5Cu8 || b == 0x3Au8 || b == 0x2Au8 || b == 0x3Fu8 || b == 0x22u8 || b == 0x3Cu8 || b == 0x3Eu8 || b == 0x7Cu8 {
             out.push_byte(0x5Fu8)
         } else {
             out.push_byte(b)
         }
+        i += 1
     }
-    let s = out.to_str() ?? "_unnamed"
-    // Strip trailing dots/spaces (disallowed on Windows).
-    let trimmed = s.trim()
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+    out
+}
+
+/// Sanitizes a single path segment so it is safe on both Windows and Linux filesystems.
+pub fn sanitize_segment(raw: str) -> str {
+    let bs: [u8] = raw.trim()
+    let cleaned_bytes = strip_bidi_and_zw(bs)
+    let cb = cleaned_bytes.view_of()
+    // Strip trailing dots and spaces (Windows silently strips them, enabling `.. .` -> `..`).
+    let end = cb.len()
+    while end > 0 && (cb[end - 1] == 0x2Eu8 || cb[end - 1] == 0x20u8) {
+        end -= 1
+    }
+    let start: u64 = 0
+    while start < end && cb[start] == 0x20u8 {
+        start += 1
+    }
+    if start >= end {
         return "_unnamed"
     }
-    trimmed
+    let max_len: u64 = 200
+    if end - start > max_len {
+        let cap_end = start + max_len
+        while cap_end > start && (cb[cap_end] & 0xC0u8) == 0x80u8 {
+            cap_end -= 1
+        }
+        end = cap_end
+        while end > start && (cb[end - 1] == 0x2Eu8 || cb[end - 1] == 0x20u8) {
+            end -= 1
+        }
+    }
+    let s = std.text.from_utf8_lossy(cb[start..end])
+    if s.is_empty() || s == "." || s == ".." {
+        return "_unnamed"
+    }
+    if is_windows_reserved_name(s) {
+        return "_$s"
+    }
+    s
 }
 
 /// Joins path components safely under a relative path with no `..` traversal.
@@ -142,10 +217,17 @@ priv fn split_ext(name: str) -> (str, str) {
 /// Writes `data` under `out_dir/rel_path` without overwriting existing recovered files.
 /// Returns `(saved_rel_path, status)`.
 pub fn save_recovered(out_dir: str, rel_path: str, data: [u8], dry_run: bool) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if dry_run {
-        return (rel_path.clone(), "dry_run")
+    let safe_parts: Vec<str> = []
+    for seg in rel_path.split("/") {
+        if !seg.is_empty() {
+            safe_parts.push(seg.clone())
+        }
     }
-    let full = std.path.join(out_dir, rel_path)
+    let safe_rel = sanitize_rel_path(safe_parts)
+    if dry_run {
+        return (safe_rel, "dry_run")
+    }
+    let full = std.path.join(out_dir, safe_rel)
     let parent_res = try std.path.parent(full)
     match parent_res {
         .Ok(par) => {
@@ -155,20 +237,25 @@ pub fn save_recovered(out_dir: str, rel_path: str, data: [u8], dry_run: bool) ->
         },
         .Err(_) => std.sys.Fs.make_dir_all(out_dir)?,
     }
-    let chosen_rel = rel_path.clone()
+    let chosen_rel = safe_rel.clone()
     let chosen_full = full
-    if std.sys.Fs.exists(chosen_full) ?? false {
-        let (stem, ext) = split_ext(rel_path)
+    if std.sys.Fs.exists(chosen_full)? {
+        let (stem, ext) = split_ext(safe_rel)
+        let found_free = false
         let n: u64 = 1
         while n < 10000 {
             let cand_rel = "${stem}_$n$ext"
             let cand_full = std.path.join(out_dir, cand_rel)
-            if !(std.sys.Fs.exists(cand_full) ?? false) {
+            if !(std.sys.Fs.exists(cand_full)?) {
                 chosen_rel = cand_rel
                 chosen_full = cand_full
+                found_free = true
                 break
             }
             n += 1
+        }
+        if !found_free {
+            fail std.sys.IoError { kind: .Exists, path: chosen_full }
         }
     }
     let fd = std.sys.Fs.open(chosen_full, .ReadWriteCreateTrunc)?
@@ -177,28 +264,57 @@ pub fn save_recovered(out_dir: str, rel_path: str, data: [u8], dry_run: bool) ->
     (chosen_rel, "recovered")
 }
 
+/// One typed physical or sparse byte run for undelete extraction.
+@derive(Copy, Eq, Show)
+pub struct ByteRun {
+    pub off: u64,
+    pub len: u64,
+    pub sparse: bool,
+}
+
+/// Reads typed byte runs with bounded initial allocation and sparse-zero ceiling (16 MiB).
+pub fn read_runs(runs: [ByteRun], file_size: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
+    let init_cap = std.num.min(file_size, 65536)
+    let out = std.bytes.Bytes.with_capacity(init_cap)
+    let sparse_used: u64 = 0
+    let max_sparse: u64 = 16777216
+    for r in runs {
+        if out.len() >= file_size {
+            break
+        }
+        let need = std.num.min(r.len, file_size - out.len())
+        if r.sparse {
+            let allow = if sparse_used >= max_sparse { 0 } else { std.num.min(need, max_sparse - sparse_used) }
+            if allow > 0 {
+                let cur = out.len()
+                out.resize(cur + allow, 0u8)
+                sparse_used += allow
+            }
+            if allow < need {
+                break
+            }
+        } else {
+            let got = bloodcovery.core.source.read_resilient(r.off, need, cfg, mut out, mut bad)
+            if got == 0 {
+                break
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Reads bytes from `offset` via `RawDisk` using resilient sector subdivision.
 pub fn read_bytes(offset: u64, len: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
-    let b = std.bytes.Bytes.with_capacity(len)
+    let b = std.bytes.Bytes.with_capacity(std.num.min(len, 65536))
     let _ = bloodcovery.core.source.read_resilient(offset, len, cfg, mut b, mut bad)
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Extracts a single byte-run-backed slice list into one buffer up to `max_bytes`, returning `sha256` and bytes.
+/// Extracts a single byte-run-backed slice list into one buffer up to `file_size`.
 pub fn read_offset_len_list(runs: [(u64, u64)], file_size: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<u8> needs { bloodcovery.core.source.RawDisk } {
-    let out = std.bytes.Bytes.with_capacity(file_size)
+    let typed: Vec<ByteRun> = []
     for (off, len) in runs {
-        if out.len() >= file_size {
-            break
-        }
-        let need = std.num.min(len, file_size - out.len())
-        if off == 0 && len > 0 {
-            // Sentinel `(0, len)` represents a sparse zero-filled run.
-            let cur = out.len()
-            out.resize(cur + need, 0u8)
-        } else {
-            let _ = bloodcovery.core.source.read_resilient(off, need, cfg, mut out, mut bad)
-        }
+        typed.push(ByteRun { off, len, sparse: off == 0 && len > 0 })
     }
-    std.bytes.Bytes.into_vec(move out)
+    read_runs(typed, file_size, cfg, mut bad)
 }

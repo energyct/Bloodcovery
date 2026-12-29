@@ -4,6 +4,23 @@ All notable changes to **Bloodcovery** (data recovery, damaged-disk imaging, and
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- Hardened `check_safe_output` with lexical path canonicalization (`canonicalize_lex`), Windows extended-length/NT prefix parsing (`\\.\`, `\\?\`, `\??\`), physical drive detection, Linux whole-disk vs. partition base matching, and non-ASCII UTF-8 preservation.
+- Hardened `sanitize_segment` to strip BiDi/zero-width/BOM characters, repeatedly trim trailing dots and spaces, cap filenames at 200 UTF-8-safe bytes, and neutralize Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`9`, `LPT0`-`9`, `CONIN$`, `CONOUT$`, `CLOCK$`).
+- Added overflow-checked arithmetic (`checked_add`, `checked_mul`), extent/indirect walk budgets and cycle detection in ext4, interval merge/binary-search overlap checking in NTFS, bounded LFN/chain loops and `max_cluster` validation in FAT32, and strict GPT header size/range checks.
+- Hardened GitHub Actions workflows (`ci.yml`, `release.yml`) with pinned commit SHAs, least-privilege permissions, verified Blood `0.0.26` SHA-256 download, safe env-var tag handling, and deterministic Linux `xwin` cross-compilation (`x86_64-pc-windows-msvc-clang`, `setup_xwin.sh`, `verify_win_pe.py`).
+- Hardened `installer/Bloodcovery.iss` to allowlist `ActiveLanguage`, preserve existing `settings.json`, write UTF-8 safely, and use `BrazilianPortuguese.isl`.
+
+### Fixed
+- **Core recovery & forensic accuracy**: fixed ext4 `guess_ext` output (`".${k.ext()}"`), NTFS negative `spc_raw` cluster size decoding and resident/compressed/encrypted handling, cancelled Pass-2 clone bad-sector accounting and `.map.json` export (`cancelled: true`), MP4/MP3 boundary `.NeedMore` + `finalize_eof`, `gzip` step size, `BadMap.merge_from` across undelete and carving, collision-safe saves (`_1`..`_9999`), lossy XML escaping in DFXML (`<bloodcovery:cancelled>`, `<bloodcovery:dry_run>`), and CLI upfront `--format`/`--fs`/`--partition`/`--map` validation plus terminal output sanitization.
+- **GUI, accessibility & i18n**: fixed dry-run status reporting (`msg_recover_dry_ok`, `"warn"` banner, results warning note), `last_export_dfxml` coupling, busy guards on mutation actions, `SourceChanged` handling, worker channel disconnect recovery, UTF-8 search lowering, language picker cancel (`CancelLanguagePicker`), WCAG 2.2 AA contrast for borders/switches/progress track/danger pressed state, `banner` close hit target, and grammar/terminology across ES/FR/DE/IT/PT/RU/TR.
+- Updated `bug_report.yml` version placeholder to `v0.2.0` and expanded `.gitignore` secret/scratch patterns.
+
+### Added
+- Expanded headless test suite to **54 tests** covering path-safety canonicalization, `BadMap.overlaps`/`merge_from`, cancelled Pass-2 imaging maps, ext4/NTFS/FAT32/sanitizer regressions, MP4/MP3 EOF finalization, zero scanner options, DFXML flags, CLI upfront validation, GUI `SourceChanged` busy guards, UTF-8 search, dry-run/DFXML decoupling, language picker cancellation, and 8-language `ui.lint_layout` / WCAG contrast checks across `warn`/`danger` banners, dry-run, and semantic badges.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

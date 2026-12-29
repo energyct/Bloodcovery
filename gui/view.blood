@@ -39,10 +39,12 @@ priv fn draw_brand_mark(mut v: ui.View<Msg>, icon: ui.ImageId, size: f32) {
             text_align: .Some(.Center),
         })
         v.row("mark", ui.Box { style: mark_st, w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
             v.text_box("b", "B", .Fill, .Hug, letter_st)
         }
     } else {
         v.image("brand_icon", ui.Size { w: size, h: size }, icon)
+        v.decorative()
     }
 }
 
@@ -67,7 +69,7 @@ priv fn draw_sidebar(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
             draw_brand_mark(mut v, s.icon, 38.0)
             v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                 v.text("name", "Bloodcovery", title_st)
-                v.text("ver", "v0.2.0 - ${t.brand_sub}", sub_st)
+                v.text_box("ver", "v${app_version()} - ${t.brand_sub}", .Fill, .Hug, sub_st)
             }
         }
         v.spacer("nav_gap", .Fill, .Fixed(10.0))
@@ -249,6 +251,7 @@ priv fn draw_recover_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
 
     v.col("mode_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
         v.text("mt", t.rec_mode_title, lbl_st)
+        v.text_box("rsrc", "${t.img_cur_src}: ${if src_empty { t.img_not_set } else { s.source_field.value }}", .Fill, .Hug, hint_st)
         v.row("mode_row", ui.Box { gap: 8.0 }) { mut v =>
             v.button_box("m_full", t.mode_full, .Hug, .Hug, chip_style(mut v, s.mode is .Full), .SelectMode(.Full))
             v.button_box("m_undel", t.mode_undel, .Hug, .Hug, chip_style(mut v, s.mode is .UndeleteOnly), .SelectMode(.UndeleteOnly))
@@ -326,7 +329,7 @@ priv fn draw_image_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
 
     v.col("img_dst_card", ui.Box { style: card, gap: 10.0 }) { mut v =>
         v.text("it", t.img_dst_title, lbl_st)
-        v.text("isrc", "${t.img_cur_src}: ${if src_empty { t.img_not_set } else { s.source_field.value }}", hint_st)
+        v.text_box("isrc", "${t.img_cur_src}: ${if src_empty { t.img_not_set } else { s.source_field.value }}", .Fill, .Hug, hint_st)
         v.row("idst_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("idst_wrap", ui.Box { w: .Fill }) { mut v =>
                 ui.kit.field(mut v, "img_out_input", t.img_placeholder, s.image_dest_field, .Light) { move ch => Msg.ImageDestChanged(move ch) }
@@ -381,6 +384,7 @@ priv fn draw_stat_card(mut v: ui.View<Msg>, key: str, label: str, value: str) {
 }
 
 priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
+    let busy = !(s.job_kind is .None)
     let card = card_style(mut v)
     let hint_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let bad_total: u64 = 0
@@ -391,12 +395,25 @@ priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
     let has_out = !s.last_output_dir.is_empty()
 
     draw_section_head(mut v, t.res_title, t.res_sub)
+    if busy {
+        draw_progress_card(s, t, mut v, "res_progress")
+        v.row("res_busy_act", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_box("btn_cancel_res", t.btn_cancel, .Hug, .Hug, danger_btn_style(mut v), .CancelJob)
+        }
+    }
+    if s.last_run_dry && !s.results.is_empty() {
+        let warn_st = v.style(ui.Style { bg: .Some(c_warn_bg()), border: .Some(c_warn_fg()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
+        let wt_st = v.style(ui.Style { color: .Some(c_warn_fg()), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+        v.row("dry_note", ui.Box { style: warn_st }) { mut v =>
+            v.text_box("dn", msg_dry_results_note(s.lang), .Fill, .Hug, wt_st)
+        }
+    }
 
     v.row("stats_row", ui.Box { gap: 10.0 }) { mut v =>
         draw_stat_card(mut v, "st_files", t.stat_files, "${s.results.len()}")
         draw_stat_card(mut v, "st_bytes", t.stat_scanned, format_bytes(s.bytes_scanned))
         draw_stat_card(mut v, "st_bad", t.stat_bad, format_bytes(bad_total))
-        draw_stat_card(mut v, "st_fmt", t.stat_report, if s.export_dfxml { "JSON + DFXML" } else { "JSON" })
+        draw_stat_card(mut v, "st_fmt", t.stat_report, if s.last_export_dfxml { "JSON + DFXML" } else { "JSON" })
     }
 
     v.col("res_toolbar", ui.Box { style: card, gap: 10.0 }) { mut v =>
@@ -411,11 +428,11 @@ priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
         v.row("tb_actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.button_box("btn_open_dir", t.btn_open_dir, .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(s.last_output_dir.clone()))
             let json_path = if has_out { std.path.join(s.last_output_dir, "report.json") } else { "" }
-            let dfxml_path = if has_out { std.path.join(s.last_output_dir, "report.dfxml") } else { "" }
+            let dfxml_path = if has_out && s.last_export_dfxml { std.path.join(s.last_output_dir, "report.dfxml") } else { "" }
             v.button_box("btn_open_json", t.btn_open_json, .Hug, .Hug, secondary_btn_style(mut v, !has_out), .RevealPath(json_path))
-            v.button_box("btn_open_dfxml", t.btn_open_dfxml, .Hug, .Hug, secondary_btn_style(mut v, !has_out || !s.export_dfxml), .RevealPath(dfxml_path))
+            v.button_box("btn_open_dfxml", t.btn_open_dfxml, .Hug, .Hug, secondary_btn_style(mut v, !has_out || !s.last_export_dfxml), .RevealPath(dfxml_path))
             v.space()
-            v.button_box("btn_new_scan", t.btn_new_scan, .Hug, .Hug, secondary_btn_style(mut v, false), .NewScan)
+            v.button_box("btn_new_scan", t.btn_new_scan, .Hug, .Hug, secondary_btn_style(mut v, busy), .NewScan)
         }
     }
 
@@ -428,8 +445,8 @@ priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
             v.row("rhdr", ui.Box { style: hdr_st, gap: 8.0 }) { mut v =>
                 v.text_box("c0", t.col_method, .Fixed(76.0), .Hug, th_st)
                 v.text_box("c1", t.col_path, .Fill, .Hug, th_st)
-                v.text_box("c2", t.col_size, .Fixed(92.0), .Hug, th_st)
-                v.text_box("c3", t.col_confidence, .Fixed(110.0), .Hug, th_st)
+                v.text_box("c2", t.col_size, .Fixed(90.0), .Hug, th_st)
+                v.text_box("c3", t.col_confidence, .Fixed(124.0), .Hug, th_st)
                 v.text_box("c4", "SHA-256", .Fixed(116.0), .Hug, th_st)
             }
             let shown = std.num.min(filtered.len(), 200)
@@ -444,14 +461,16 @@ priv fn draw_results_tab(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
             let mono_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_MONO) })
             for k in 0..shown {
                 let e = s.results[filtered[k]]
+                let cf_label = translate_confidence(s.lang, e.confidence)
+                let badge_tone = if e.status == "duplicate" { "duplicate" } else if e.status == "dry_run" { "dry_run" } else { e.confidence }
                 v.row_ix(k, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
                     v.row("m_cell", ui.Box { w: .Fixed(76.0), align: .Center }) { mut v =>
                         draw_pill(mut v, "m", e.method, if e.method == "carve" { "accent" } else { "neutral" })
                     }
                     v.text_box("p", e.path, .Fill, .Hug, cell_st)
-                    v.text_box("sz", format_bytes(e.len), .Fixed(92.0), .Hug, cell_st)
-                    v.row("cf_cell", ui.Box { w: .Fixed(110.0), align: .Center }) { mut v =>
-                        draw_pill(mut v, "cf", e.confidence, e.confidence)
+                    v.text_box("sz", format_bytes(e.len), .Fixed(90.0), .Hug, cell_st)
+                    v.row("cf_cell", ui.Box { w: .Fixed(124.0), align: .Center }) { mut v =>
+                        draw_pill(mut v, "cf", cf_label, badge_tone)
                     }
                     v.text_box("h", short_hash(e.sha256), .Fixed(116.0), .Hug, mono_st)
                 }
@@ -506,7 +525,7 @@ priv fn draw_language_setup(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
                 draw_brand_mark(mut v, s.icon, 48.0)
                 v.col("bt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                     v.text("app", "Bloodcovery", brand_st)
-                    v.text("ver", "v0.2.0 - ${t.brand_sub}", sub_st)
+                    v.text_box("ver", "v${app_version()} - ${t.brand_sub}", .Fill, .Hug, sub_st)
                 }
             }
             v.col("setup_head", ui.Box { gap: 4.0 }) { mut v =>
@@ -527,6 +546,9 @@ priv fn draw_language_setup(s: AppState, t: UiStrings, mut v: ui.View<Msg>) {
             }
             v.row("setup_foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                 v.space()
+                if s.prev_lang.is_some() {
+                    v.button_box("btn_lang_cancel", t.btn_cancel, .Hug, .Hug, secondary_btn_style(mut v, false), .CancelLanguagePicker)
+                }
                 v.button_box("btn_lang_ok", t.lang_continue, .Hug, .Hug, primary_btn_style(mut v, false), .ConfirmLanguageSetup)
             }
         }

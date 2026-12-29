@@ -80,8 +80,7 @@ priv fn has_id3v1(d: [u8], at: u64) -> bool {
     at <= d.len() && d.len() - at >= 128 && d[at] == 0x54u8 && d[at + 1] == 0x41u8 && d[at + 2] == 0x47u8
 }
 
-/// Length of the MP3 starting at `d[0]`. Requires an ID3v2 tag and at least 3 valid Layer III frames.
-pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+priv fn measure_inner(d: [u8], at_eof: bool) -> bloodcovery.core.carve.Measure {
     if !matches(d, 0) {
         return .Invalid
     }
@@ -96,7 +95,7 @@ pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
     }
     loop (i: u64 = tag_len, frames: u64 = 0) {
         if i >= d.len() {
-            if frames >= 3 {
+            if at_eof && frames >= 3 {
                 break .Complete { len: i }
             }
             break .NeedMore
@@ -115,4 +114,14 @@ pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
         }
         break .Complete { len: i }
     }
+}
+
+/// Length of the MP3 starting at `d[0]`. Requires an ID3v2 tag and at least 3 valid Layer III frames.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    measure_inner(d, false)
+}
+
+/// Finalizes an MP3 probe at true image EOF without truncating mid-window.
+pub fn finalize_eof(d: [u8]) -> bloodcovery.core.carve.Measure {
+    measure_inner(d, true)
 }

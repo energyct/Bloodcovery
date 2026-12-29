@@ -148,6 +148,11 @@ pub fn handle_desktop_action(mut s: AppState, move msg: Msg) -> Option<JobReques
                 set_banner(mut s, "danger", err)
                 return .None
             }
+            let map_path = "${s.image_dest_field.value.trim()}.map.json"
+            if safety_check(s.lang, s.source_field.value, map_path) is .Some(err) {
+                set_banner(mut s, "danger", err)
+                return .None
+            }
             reset_progress(mut s, .Imaging, "Starting cloning...")
             .Some(make_request(s, .Imaging))
         },
@@ -207,7 +212,9 @@ priv fn run_shell_loop() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.F
                 match try cmd_ch.recv() {
                     .Ok(.Some(req)) => {
                         let out = execute_job(req, .Some(w_ctrl))
-                        let _ = done_ch.try_send(move out)
+                        if done_ch.send(move out) is .Err(_) {
+                            break
+                        }
                     },
                     _ => break,
                 }
@@ -234,7 +241,7 @@ priv fn run_shell_loop() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.F
                     running = false
                     break
                 }
-                if icon_rgba.len() == 9216 {
+                if icon_rgba.len() == (ICON_SIZE * ICON_SIZE * 4) {
                     let _ = r.with_window(ui.app.MAIN) { mut sh =>
                         s.icon = sh.upload_image(icon_rgba, ICON_SIZE, ICON_SIZE)
                     }
@@ -282,7 +289,9 @@ priv fn run_shell_loop() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.F
                             },
                             .ConfirmLanguageSetup => {
                                 apply_pure(mut s, .ConfirmLanguageSetup)
-                                let _ = save_language(s.lang)
+                                if !save_language(s.lang) {
+                                    set_banner(mut s, "warn", msg_settings_save_err(s.lang))
+                                }
                             },
                             .Tick => {
                                 prog_sh.with_mutex { mut snap =>
@@ -292,7 +301,14 @@ priv fn run_shell_loop() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.F
                                     s.progress_files = snap.files_found
                                     s.progress_bad = snap.bad_bytes
                                 }
-                                if done_ch.try_recv() is .Ok(done) {
+                                let recv = done_ch.try_recv()
+                                if recv is .Err(.Closed) {
+                                    if !(s.job_kind is .None) {
+                                        s.job_kind = .None
+                                        s.progress_phase = ""
+                                        set_banner(mut s, "danger", msg_worker_disconnected(s.lang))
+                                    }
+                                } else if move recv is .Ok(done) {
                                     let _ = apply_worker_done(mut s, move done)
                                 }
                             },

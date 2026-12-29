@@ -272,4 +272,17 @@ test "parse_filter resolves aliases and rejects unknown kinds" {
     assert Kind.parse_filter("all")?.len() == Kind.all().len()
     let bad = try Kind.parse_filter("unknownfmt")
     assert bad.is_err()
+    let bad_utf8 = try Kind.parse_filter("jpğ")
+    assert bad_utf8.is_err()
+}
+
+test "mp4 and mp3 return NeedMore at buffer edge and finalize cleanly at EOF" {
+    let m = sample_mp4(b"isom")
+    let mn = m.len()
+    assert Kind.Mp4.measure(m) == .NeedMore
+    assert Kind.Mp4.finalize_eof(m) == .Complete { len: mn, sub: .Default }
+    let a = sample_mp3(false)
+    let an = a.len()
+    assert Kind.Mp3.measure(a) == .NeedMore
+    assert Kind.Mp3.finalize_eof(a) == .Complete { len: an }
 }

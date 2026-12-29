@@ -6,7 +6,7 @@ pub fn c_sidebar() -> ui.Color { ui.Color.srgb(236u8, 238u8, 241u8, 1.0) }
 pub fn c_card() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
 pub fn c_subtle() -> ui.Color { ui.Color.srgb(247u8, 248u8, 250u8, 1.0) }
 pub fn c_border() -> ui.Color { ui.Color.srgb(220u8, 223u8, 228u8, 1.0) }
-pub fn c_border_strong() -> ui.Color { ui.Color.srgb(198u8, 203u8, 210u8, 1.0) }
+pub fn c_border_strong() -> ui.Color { ui.Color.srgb(134u8, 142u8, 152u8, 1.0) }
 
 pub fn c_accent() -> ui.Color { ui.Color.srgb(0u8, 103u8, 192u8, 1.0) }
 pub fn c_accent_hover() -> ui.Color { ui.Color.srgb(0u8, 91u8, 168u8, 1.0) }
@@ -116,7 +116,7 @@ pub fn danger_btn_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(c_danger_bg()),
         hover_bg: .Some(ui.Color.srgb(248u8, 220u8, 218u8, 1.0)),
-        pressed_bg: .Some(ui.Color.srgb(242u8, 204u8, 200u8, 1.0)),
+        pressed_bg: .Some(ui.Color.srgb(246u8, 216u8, 213u8, 1.0)),
         border: .Some(c_danger_fg()),
         border_w: 1.0,
         color: .Some(c_danger_fg()),
@@ -130,7 +130,7 @@ pub fn danger_btn_style(mut v: ui.View<Msg>) -> ui.StyleId {
 pub fn draw_pill(mut v: ui.View<Msg>, key: str, label: str, tone: str) {
     let (fg, bg) = if tone == "ok" || tone == "high" || tone == "recovered" {
         (c_ok_fg(), c_ok_bg())
-    } else if tone == "warn" || tone == "partial_overwrite" || tone == "medium" || tone == "duplicate" {
+    } else if tone == "warn" || tone == "partial_overwrite" || tone == "partial_bad_sectors" || tone == "truncated" || tone == "raw_encoded" || tone == "medium" || tone == "duplicate" || tone == "dry_run" {
         (c_warn_fg(), c_warn_bg())
     } else if tone == "danger" || tone == "low" {
         (c_danger_fg(), c_danger_bg())
@@ -142,7 +142,7 @@ pub fn draw_pill(mut v: ui.View<Msg>, key: str, label: str, tone: str) {
     let box_st = v.style(ui.Style {
         bg: .Some(bg),
         radius: 4.0,
-        pad: ui.Insets.xy(8.0, 3.0),
+        pad: ui.Insets.xy(10.0, 6.0),
     })
     let txt_st = v.style(ui.Style {
         color: .Some(fg),
@@ -155,7 +155,7 @@ pub fn draw_pill(mut v: ui.View<Msg>, key: str, label: str, tone: str) {
 
 /// Compact Windows 11 Fluent toggle switch using Bloodcovery's blue accent (`#0067C0`).
 pub fn draw_fluent_switch(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
-    let off_color = ui.Color.srgb(190u8, 196u8, 204u8, 1.0)
+    let off_color = ui.Color.srgb(118u8, 126u8, 137u8, 1.0)
     let response = motion.SNAP.enter
     v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
         let owner = v.scope_id().child("action")
@@ -222,6 +222,8 @@ pub fn draw_fluent_progress_bar(mut v: ui.View<Msg>, key: str, value: f32) {
     let track_st = v.style(ui.Style {
         corners: .Capsule,
         bg: .Some(ui.Color.srgb(228u8, 232u8, 238u8, 1.0)),
+        border: .Some(c_border_strong()),
+        border_w: 1.0,
         clip_children: true,
     })
     v.grid(key, ui.Box { w: .Fill, h: .Fixed(8.0), style: track_st }, cols) { mut v =>
@@ -261,7 +263,7 @@ pub fn draw_banner(mut v: ui.View<Msg>, tone: str, text: str, close_label: str) 
         color: .Some(fg),
         hover_bg: .Some(c_card()),
         radius: 4.0,
-        pad: ui.Insets.xy(8.0, 3.0),
+        pad: ui.Insets.xy(10.0, 6.0),
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
     })
     v.row("banner", ui.Box { style: st, align: .Center, gap: 12.0 }) { mut v =>

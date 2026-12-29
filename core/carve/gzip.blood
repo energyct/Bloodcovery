@@ -81,7 +81,7 @@ pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
     let out = Vec.with_capacity<u8>(4096)
     let total_out: u64 = 0
     let pos: u64 = 0
-    let step: u64 = 64
+    let step: u64 = 4096
     while pos < d.len() {
         let end = std.num.min(pos + step, d.len())
         let snap = dec.clone()

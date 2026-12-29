@@ -16,6 +16,11 @@ fn write_slice(mut img: Vec<u8>, off: u64, data: [u8]) {
 
 test "sanitize_segment and sanitize_rel_path prevent traversal" {
     assert sanitize_segment("..") == "_unnamed"
+    assert sanitize_segment(".. .") == "_unnamed"
+    assert sanitize_segment("file.txt.") == "file.txt"
+    assert sanitize_segment("CON") == "_CON"
+    assert sanitize_segment("NUL.txt") == "_NUL.txt"
+    assert sanitize_segment("\u{202E}txt.exe") == "txt.exe"
     assert sanitize_segment("a/b\\c:d*e?f") == "a_b_c_d_e_f"
     assert sanitize_rel_path(["Docs", "..", "file:1.txt"]) == "Docs/_unnamed/file_1.txt"
 }
@@ -378,5 +383,130 @@ test "ext4 undeletes extent-tree inode and recovers filename from dir slack" {
         assert out[0].confidence == "high"
         assert out[0].mtime_unix == 1700000000
         assert std.sys.Fs.read("out_ext4/lost.txt")? == payload.to_vec()
+    }
+}
+
+test "ext4 guess_ext appends lowercase dot extension for unnamed deleted files" {
+    let img = Vec.filled(8 * 1024, 0u8)
+    img.put_u32_le(1024 + 0, 4u32)
+    img.put_u32_le(1024 + 4, 8u32)
+    img.put_u32_le(1024 + 20, 1u32)
+    img.put_u32_le(1024 + 24, 0u32)
+    img.put_u32_le(1024 + 32, 8u32)
+    img.put_u32_le(1024 + 40, 4u32)
+    img.put_u16_le(1024 + 56, 0xEF53u16)
+    img.put_u32_le(1024 + 76, 1u32)
+    img.put_u16_le(1024 + 88, 256u16)
+    img.put_u32_le(2048 + 8, 3u32)
+
+    let png: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13]
+    write_slice(mut img, 5 * 1024, png)
+    let i3: u64 = 3072 + 512
+    img.put_u16_le(i3 + 0, 0x81A4u16)
+    img.put_u32_le(i3 + 4, png.len().to_u32())
+    img.put_u32_le(i3 + 20, 1700000010u32)
+    img.put_u16_le(i3 + 26, 0u16)
+    img.put_u32_le(i3 + 32, 0x80000u32)
+    img.put_u16_le(i3 + 40, 0xF30Au16)
+    img.put_u16_le(i3 + 42, 1u16)
+    img.put_u16_le(i3 + 44, 4u16)
+    img.put_u16_le(i3 + 46, 0u16)
+    img.put_u16_le(i3 + 56, 1u16)
+    img.put_u32_le(i3 + 60, 5u32)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("ext4_png.img", img)?
+        let fd = std.sys.Fs.open("ext4_png.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.ext4.recover(0, "out_ext4_png", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 1
+        assert out[0].name == "inode_3.png"
+        assert out[0].confidence == "medium"
+    }
+}
+
+test "ntfs decodes negative spc_raw cluster size and skips corrupt non-resident files" {
+    // 4 clusters of 64 KiB = 256 KiB. spc_raw = 0xF0 (-16) => 2^16 = 65536 B clusters.
+    let img = Vec.filled(4 * 65536, 0u8)
+    write_slice(mut img, 3, b"NTFS    ")
+    img.put_u16_le(11, 512u16)
+    img[13] = 0xF0u8
+    img.put_u64_le(48, 1) // mft_lcn = 1 (offset 65536)
+    img[64] = 0xF6u8 // 1024 B MFT record size
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+
+    let a0: Vec<u8> = []
+    push_nonres_data_attr(mut a0, 4096, [0x11u8, 1u8, 1u8, 0x00u8])
+    write_slice(mut img, 65536, make_mft_record(1u16, a0))
+
+    let a1: Vec<u8> = []
+    push_res_attr(mut a1, 0x30u32, make_file_name_payload(5, "Docs"))
+    write_slice(mut img, 65536 + 1024, make_mft_record(3u16, a1))
+
+    let a2: Vec<u8> = []
+    push_res_attr(mut a2, 0x30u32, make_file_name_payload(1, "bigcl.txt"))
+    let body = b"BIG_CLUSTER_OK"
+    push_res_attr(mut a2, 0x80u32, body)
+    write_slice(mut img, 65536 + 2048, make_mft_record(0u16, a2))
+
+    // Corrupt non-resident record with empty runlist must be skipped.
+    let a3: Vec<u8> = []
+    push_res_attr(mut a3, 0x30u32, make_file_name_payload(1, "corrupt.bin"))
+    push_nonres_data_attr(mut a3, 128, [0x00u8])
+    write_slice(mut img, 65536 + 3072, make_mft_record(0u16, a3))
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("ntfs_64k.img", img)?
+        let fd = std.sys.Fs.open("ntfs_64k.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.ntfs.recover(0, "out_ntfs_64k", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 1
+        assert out[0].name == "bigcl.txt"
+        assert std.sys.Fs.read("out_ntfs_64k/Docs/bigcl.txt")? == body.to_vec()
+    }
+}
+
+test "fat32 ignores deleted entries pointing past max_cluster" {
+    let img = Vec.filled(8 * 512, 0u8)
+    img.put_u16_le(11, 512u16)
+    img[13] = 1u8
+    img.put_u16_le(14, 1u16)
+    img[16] = 1u8
+    img.put_u32_le(36, 1u32)
+    img.put_u32_le(44, 2u32)
+    write_slice(mut img, 82, b"FAT32   ")
+    img[510] = 0x55u8
+    img[511] = 0xAAu8
+    img.put_u32_le(512 + 8, 0x0FFFFFFFu32)
+    // Deleted entry referencing out-of-range cluster 500.
+    let d_base: u64 = 1024
+    img[d_base] = 0xE5u8
+    write_slice(mut img, d_base + 1, b"ADFILE BIN")
+    img[d_base + 11] = 0x20u8
+    img.put_u16_le(d_base + 26, 500u16)
+    img.put_u32_le(d_base + 28, 64u32)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("fat32_oob.img", img)?
+        let fd = std.sys.Fs.open("fat32_oob.img", .Read)?
+        defer std.sys.Fs.close(move fd)?
+        let sz = std.sys.Fs.size(fd)?
+        let fref: view std.os.Fd = fd
+        let bad = bloodcovery.core.source.BadMap.new()
+        let out = provide { bloodcovery.core.source.RawDisk.File(fref, sz) } {
+            bloodcovery.core.fs.fat32.recover(0, "out_fat32_oob", UndeleteOptions {}, mut bad)?
+        }
+        assert out.len() == 0
     }
 }

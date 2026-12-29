@@ -17,17 +17,19 @@ def main() -> int:
     expected_version = ver_match.group(1)
 
     data = pe_path.read_bytes()
-    if data[:2] != b"MZ":
+    if len(data) < 64 or data[:2] != b"MZ":
         raise SystemExit(f"{pe_path}: invalid MZ signature")
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[pe_off : pe_off + 4] != b"PE\x00\x00":
+    if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
         raise SystemExit(f"{pe_path}: invalid PE signature")
 
     machine, num_sections, _, _, _, opt_hdr_size, _ = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
     opt_off = pe_off + 24
+    if opt_hdr_size < 128 or opt_off + opt_hdr_size + num_sections * 40 > len(data):
+        raise SystemExit(f"{pe_path}: truncated PE optional/section headers")
     magic = struct.unpack_from("<H", data, opt_off)[0]
     subsystem = struct.unpack_from("<H", data, opt_off + 68)[0]
-    import_rva, _ = struct.unpack_from("<II", data, opt_off + 112 + 8)
+    import_rva, import_size = struct.unpack_from("<II", data, opt_off + 112 + 8)
 
     if machine != 0x8664:
         raise SystemExit(f"{pe_path}: expected machine 0x8664, got {hex(machine)}")
@@ -42,18 +44,25 @@ def main() -> int:
         sec = data[sec_off + i * 40 : sec_off + (i + 1) * 40]
         name = sec[:8].rstrip(b"\x00").decode("ascii", "ignore")
         vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", sec, 8)
+        if rptr + rsize > len(data):
+            raise SystemExit(f"{pe_path}: section {name!r} extends past EOF")
         sections.append((name, vaddr, vsize, rptr, rsize))
 
     def rva_to_off(rva: int) -> int:
         for _, vaddr, vsize, rptr, rsize in sections:
-            if vaddr <= rva < vaddr + max(vsize, rsize):
-                return rptr + (rva - vaddr)
-        raise SystemExit(f"{pe_path}: RVA {hex(rva)} not in any section")
+            span = max(vsize, rsize)
+            if vaddr <= rva < vaddr + span:
+                off = rptr + (rva - vaddr)
+                if rptr <= off < rptr + rsize and off < len(data):
+                    return off
+        raise SystemExit(f"{pe_path}: RVA {hex(rva)} not in any mapped raw section")
 
     rsrc_entries = [s for s in sections if s[0] == ".rsrc"]
     if not rsrc_entries:
         raise SystemExit(f"{pe_path}: missing .rsrc section")
     _, _, _, rsrc_raw, rsrc_sz = rsrc_entries[0]
+    if rsrc_raw + rsrc_sz > len(data):
+        raise SystemExit(f"{pe_path}: .rsrc section truncated")
     rsrc = data[rsrc_raw : rsrc_raw + rsrc_sz]
 
     png_cnt = rsrc.count(b"\x89PNG\r\n\x1a\n")
@@ -63,11 +72,14 @@ def main() -> int:
         if needle.encode("utf-16le") not in rsrc:
             raise SystemExit(f"{pe_path}: missing UTF-16LE string {needle!r} in .rsrc")
 
-    if import_rva == 0:
-        raise SystemExit(f"{pe_path}: empty import table")
+    if import_rva == 0 or import_size < 20:
+        raise SystemExit(f"{pe_path}: empty or truncated import table")
     imp_off = rva_to_off(import_rva)
+    imp_end = min(len(data), imp_off + import_size)
     dlls = []
-    while True:
+    for _ in range(512):
+        if imp_off + 20 > imp_end:
+            raise SystemExit(f"{pe_path}: import descriptor table overruns import_size")
         oft, _, _, name_rva, ft = struct.unpack_from("<IIIII", data, imp_off)
         if oft == 0 and name_rva == 0 and ft == 0:
             break
@@ -75,6 +87,8 @@ def main() -> int:
         end = data.index(b"\x00", off)
         dlls.append(data[off:end].decode("ascii"))
         imp_off += 20
+    else:
+        raise SystemExit(f"{pe_path}: too many import descriptors (> 512)")
 
     if len(dlls) < 15:
         raise SystemExit(f"{pe_path}: expected at least 15 DLL imports, got {len(dlls)}: {dlls}")

@@ -15,7 +15,10 @@ priv struct SuperInfo {
 }
 
 priv fn parse_super(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<SuperInfo> needs { bloodcovery.core.source.RawDisk } {
-    let sb = bloodcovery.core.fs.read_bytes(vol_offset + 1024, 1024, cfg, mut bad)
+    let .Some(sb_off) = bloodcovery.core.source.checked_add(vol_offset, 1024) else {
+        return .None
+    }
+    let sb = bloodcovery.core.fs.read_bytes(sb_off, 1024, cfg, mut bad)
     if sb.len() < 1024 {
         return .None
     }
@@ -65,9 +68,18 @@ priv fn parse_super(vol_offset: u64, cfg: bloodcovery.core.source.ReadConfig, mu
     })
 }
 
+@derive(Copy)
+priv struct WalkBudget {
+    nodes: u64,
+    total_runs: u64,
+}
+
 priv fn inode_table_block(s: SuperInfo, vol_offset: u64, group: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Option<u64> needs { bloodcovery.core.source.RawDisk } {
     let bgdt_block: u64 = if s.block_size == 1024 { 2 } else { 1 }
-    let off = vol_offset + bgdt_block * s.block_size + group * s.desc_size
+    let .Some(b1) = bloodcovery.core.source.checked_mul(bgdt_block, s.block_size) else { return .None }
+    let .Some(b2) = bloodcovery.core.source.checked_mul(group, s.desc_size) else { return .None }
+    let .Some(o1) = bloodcovery.core.source.checked_add(vol_offset, b1) else { return .None }
+    let .Some(off) = bloodcovery.core.source.checked_add(o1, b2) else { return .None }
     let bgd = bloodcovery.core.fs.read_bytes(off, s.desc_size, cfg, mut bad)
     if bgd.len() < 32 {
         return .None
@@ -79,84 +91,139 @@ priv fn inode_table_block(s: SuperInfo, vol_offset: u64, group: u64, cfg: bloodc
         0
     }
     let blk = (hi << 32) | lo
-    if blk == 0 {
+    if blk == 0 || blk >= s.blocks_count {
         return .None
     }
     .Some(blk)
 }
 
-priv fn collect_extents(s: SuperInfo, vol_offset: u64, node: [u8], depth_left: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, mut runs: Vec<(u64, u64)>) needs { bloodcovery.core.source.RawDisk } {
-    if node.len() < 12 || bloodcovery.core.carve.le16(node, 0) != 0xF30A {
+priv fn collect_extents(s: SuperInfo, vol_offset: u64, node: [u8], max_depth: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, mut visited: Set<u64>, mut budget: WalkBudget, mut runs: Vec<bloodcovery.core.fs.ByteRun>) needs { bloodcovery.core.source.RawDisk } {
+    if node.len() < 12 || bloodcovery.core.carve.le16(node, 0) != 0xF30A || budget.nodes == 0 {
         return
     }
     let entries = bloodcovery.core.carve.le16(node, 2)
+    let eh_max = bloodcovery.core.carve.le16(node, 4)
     let depth = bloodcovery.core.carve.le16(node, 6)
+    if depth > max_depth {
+        return
+    }
     let max_entries = (node.len() - 12) / 12
-    let count = std.num.min(entries, max_entries)
+    let bounded = std.num.min(eh_max, max_entries)
+    let count = std.num.min(entries, bounded)
     if depth == 0 {
         for i in 0..count {
+            if budget.total_runs >= 65536 {
+                return
+            }
             let p = 12 + i * 12
             let raw_len = bloodcovery.core.carve.le16(node, p + 4)
             let is_sparse = raw_len > 32768
             let blk_len = if is_sparse { raw_len - 32768 } else { raw_len }
-            if blk_len == 0 || blk_len > std.u64.MAX / s.block_size {
+            if blk_len == 0 {
                 continue
             }
+            let .Some(byte_len) = bloodcovery.core.source.checked_mul(blk_len, s.block_size) else { continue }
             if is_sparse {
-                runs.push((0, blk_len * s.block_size))
+                runs.push(bloodcovery.core.fs.ByteRun { off: 0, len: byte_len, sparse: true })
+                budget.total_runs += 1
             } else {
                 let start_hi = bloodcovery.core.carve.le16(node, p + 6)
                 let start_lo = bloodcovery.core.carve.le32(node, p + 8)
                 let phys = (start_hi << 32) | start_lo
-                if phys > 0 && phys < s.blocks_count && phys <= std.u64.MAX / s.block_size {
-                    runs.push((vol_offset + phys * s.block_size, blk_len * s.block_size))
+                if phys > 0 && phys < s.blocks_count {
+                    if bloodcovery.core.source.checked_mul(phys, s.block_size) is .Some(rel_off) {
+                        if bloodcovery.core.source.checked_add(vol_offset, rel_off) is .Some(abs_off) {
+                            runs.push(bloodcovery.core.fs.ByteRun { off: abs_off, len: byte_len, sparse: false })
+                            budget.total_runs += 1
+                        }
+                    }
                 }
             }
         }
         return
     }
-    if depth_left == 0 {
+    if max_depth == 0 {
         return
     }
     for i in 0..count {
+        if budget.nodes == 0 || budget.total_runs >= 65536 {
+            return
+        }
         let p = 12 + i * 12
         let leaf_lo = bloodcovery.core.carve.le32(node, p + 4)
         let leaf_hi = bloodcovery.core.carve.le16(node, p + 8)
         let leaf = (leaf_hi << 32) | leaf_lo
-        if leaf > 0 && leaf < s.blocks_count && leaf <= std.u64.MAX / s.block_size {
-            let child = bloodcovery.core.fs.read_bytes(vol_offset + leaf * s.block_size, s.block_size, cfg, mut bad)
-            collect_extents(s, vol_offset, child.view_of(), depth_left - 1, cfg, mut bad, mut runs)
+        if leaf > 0 && leaf < s.blocks_count && !visited.contains(leaf) {
+            if bloodcovery.core.source.checked_mul(leaf, s.block_size) is .Some(rel_off) {
+                if bloodcovery.core.source.checked_add(vol_offset, rel_off) is .Some(abs_off) {
+                    visited.insert(leaf)
+                    budget.nodes -= 1
+                    let child = bloodcovery.core.fs.read_bytes(abs_off, s.block_size, cfg, mut bad)
+                    collect_extents(s, vol_offset, child.view_of(), depth - 1, cfg, mut bad, mut visited, mut budget, mut runs)
+                }
+            }
         }
     }
 }
 
-priv fn collect_block_runs(s: SuperInfo, vol_offset: u64, inode: [u8], cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<(u64, u64)> needs { bloodcovery.core.source.RawDisk } {
+priv fn collect_indirect(s: SuperInfo, vol_offset: u64, blk: u64, level: u64, cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap, mut visited: Set<u64>, mut budget: WalkBudget, mut runs: Vec<bloodcovery.core.fs.ByteRun>) needs { bloodcovery.core.source.RawDisk } {
+    if blk == 0 || blk >= s.blocks_count || budget.nodes == 0 || budget.total_runs >= 65536 || visited.contains(blk) {
+        return
+    }
+    let .Some(rel_off) = bloodcovery.core.source.checked_mul(blk, s.block_size) else { return }
+    let .Some(abs_off) = bloodcovery.core.source.checked_add(vol_offset, rel_off) else { return }
+    if level == 0 {
+        runs.push(bloodcovery.core.fs.ByteRun { off: abs_off, len: s.block_size, sparse: false })
+        budget.total_runs += 1
+        return
+    }
+    visited.insert(blk)
+    budget.nodes -= 1
+    let buf = bloodcovery.core.fs.read_bytes(abs_off, s.block_size, cfg, mut bad)
+    let n = buf.len() / 4
+    for j in 0..n {
+        if budget.nodes == 0 || budget.total_runs >= 65536 {
+            return
+        }
+        let child = bloodcovery.core.carve.le32(buf.view_of(), j * 4)
+        if child > 0 && child < s.blocks_count {
+            collect_indirect(s, vol_offset, child, level - 1, cfg, mut bad, mut visited, mut budget, mut runs)
+        }
+    }
+}
+
+priv fn collect_block_runs(s: SuperInfo, vol_offset: u64, inode: [u8], cfg: bloodcovery.core.source.ReadConfig, mut bad: bloodcovery.core.source.BadMap) -> Vec<bloodcovery.core.fs.ByteRun> needs { bloodcovery.core.source.RawDisk } {
     let flags = bloodcovery.core.carve.le32(inode, 32)
-    let runs: Vec<(u64, u64)> = []
+    let runs: Vec<bloodcovery.core.fs.ByteRun> = []
+    let visited: Set<u64> = Set.new()
+    let budget = WalkBudget { nodes: 4096, total_runs: 0 }
     if (flags & 0x80000) != 0 {
-        collect_extents(s, vol_offset, inode[40..100], 5, cfg, mut bad, mut runs)
+        collect_extents(s, vol_offset, inode[40..100], 5, cfg, mut bad, mut visited, mut budget, mut runs)
         return runs
     }
-    // Classic direct blocks (0..12) plus single indirect block (12).
+    // Classic direct blocks (0..12) plus single (12), double (13), and triple (14) indirect blocks.
     for i in 0..12 {
         let blk = bloodcovery.core.carve.le32(inode, 40 + i * 4)
-        if blk == 0 {
-            continue
-        }
-        if blk < s.blocks_count && blk <= std.u64.MAX / s.block_size {
-            runs.push((vol_offset + blk * s.block_size, s.block_size))
-        }
-    }
-    let ind = bloodcovery.core.carve.le32(inode, 40 + 48)
-    if ind > 0 && ind < s.blocks_count && ind <= std.u64.MAX / s.block_size {
-        let buf = bloodcovery.core.fs.read_bytes(vol_offset + ind * s.block_size, s.block_size, cfg, mut bad)
-        let n = buf.len() / 4
-        for j in 0..n {
-            let blk = bloodcovery.core.carve.le32(buf.view_of(), j * 4)
-            if blk > 0 && blk < s.blocks_count && blk <= std.u64.MAX / s.block_size {
-                runs.push((vol_offset + blk * s.block_size, s.block_size))
+        if blk > 0 && blk < s.blocks_count {
+            if bloodcovery.core.source.checked_mul(blk, s.block_size) is .Some(rel_off) {
+                if bloodcovery.core.source.checked_add(vol_offset, rel_off) is .Some(abs_off) {
+                    runs.push(bloodcovery.core.fs.ByteRun { off: abs_off, len: s.block_size, sparse: false })
+                    budget.total_runs += 1
+                }
             }
         }
+    }
+    let ind1 = bloodcovery.core.carve.le32(inode, 40 + 48)
+    let ind2 = bloodcovery.core.carve.le32(inode, 40 + 52)
+    let ind3 = bloodcovery.core.carve.le32(inode, 40 + 56)
+    if ind1 > 0 {
+        collect_indirect(s, vol_offset, ind1, 1, cfg, mut bad, mut visited, mut budget, mut runs)
+    }
+    if ind2 > 0 {
+        collect_indirect(s, vol_offset, ind2, 2, cfg, mut bad, mut visited, mut budget, mut runs)
+    }
+    if ind3 > 0 {
+        collect_indirect(s, vol_offset, ind3, 3, cfg, mut bad, mut visited, mut budget, mut runs)
     }
     runs
 }
@@ -186,7 +253,7 @@ priv fn scan_dir_slack(s: SuperInfo, blk: [u8], mut names: Map<u64, str>) {
             if s_ino > 0 && s_ino <= s.inodes_count && s_nlen > 0 && s_nlen <= 255 && slack + 8 + s_nlen <= rec_end {
                 let raw = blk[slack + 8..slack + 8 + s_nlen]
                 let candidate = std.text.from_utf8_lossy(raw)
-                if candidate != "." && candidate != ".." {
+                if candidate != "." && candidate != ".." && names.len() < 131072 {
                     names.insert(s_ino, candidate)
                 }
                 let step = if s_rec >= 8 && s_rec <= rec_end - slack { s_rec } else { align4(8 + s_nlen) }
@@ -201,7 +268,7 @@ priv fn scan_dir_slack(s: SuperInfo, blk: [u8], mut names: Map<u64, str>) {
 
 priv fn guess_ext(data: [u8]) -> str {
     if bloodcovery.core.carve.detect(bloodcovery.core.carve.Kind.all(), data, 0) is .Some(k) {
-        return ".$k.ext()"
+        return ".${k.ext()}"
     }
     ""
 }
@@ -213,6 +280,8 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
         return []
     }
     let deleted_names: Map<u64, str> = Map.new()
+    let disk_sz = bloodcovery.core.source.RawDisk.size() ?? 0
+    let max_ino_by_disk = if disk_sz > 0 { disk_sz / s.inode_size } else { s.inodes_count }
     let max_groups = std.num.min(s.groups, 4096)
     bloodcovery.core.source.report_progress(ctrl, "Scanning ext4 directories", 0, max_groups, 0, bad.total_bad_bytes)
 
@@ -224,14 +293,20 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
         let .Some(tbl_blk) = inode_table_block(s, vol_offset, g, cfg, mut bad) else {
             continue
         }
-        let tbl_off = vol_offset + tbl_blk * s.block_size
+        let .Some(tbl_rel) = bloodcovery.core.source.checked_mul(tbl_blk, s.block_size) else { continue }
+        let .Some(tbl_off) = bloodcovery.core.source.checked_add(vol_offset, tbl_rel) else { continue }
+        if disk_sz > 0 && tbl_off >= disk_sz {
+            continue
+        }
         let max_ino = std.num.min(s.inodes_per_group, 65536)
         for i in 0..max_ino {
             let ino_num = g * s.inodes_per_group + i + 1
-            if ino_num > s.inodes_count {
+            if ino_num > s.inodes_count || ino_num > max_ino_by_disk {
                 break
             }
-            let ino_bytes = bloodcovery.core.fs.read_bytes(tbl_off + i * s.inode_size, s.inode_size, cfg, mut bad)
+            let .Some(ino_rel) = bloodcovery.core.source.checked_mul(i, s.inode_size) else { break }
+            let .Some(ino_off) = bloodcovery.core.source.checked_add(tbl_off, ino_rel) else { break }
+            let ino_bytes = bloodcovery.core.fs.read_bytes(ino_off, s.inode_size, cfg, mut bad)
             if ino_bytes.len() < 128 {
                 continue
             }
@@ -241,7 +316,7 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
             if (mode & 0xF000) == 0x4000 && dtime == 0 && links > 0 {
                 let sz = bloodcovery.core.carve.le32(ino_bytes.view_of(), 4)
                 let runs = collect_block_runs(s, vol_offset, ino_bytes.view_of(), cfg, mut bad)
-                let dir_data = bloodcovery.core.fs.read_offset_len_list(runs, std.num.min(sz, 16777216), cfg, mut bad)
+                let dir_data = bloodcovery.core.fs.read_runs(runs, std.num.min(sz, 16777216), cfg, mut bad)
                 let bo: u64 = 0
                 while bo + s.block_size <= dir_data.len() {
                     scan_dir_slack(s, dir_data.view_of()[bo..bo + s.block_size], mut deleted_names)
@@ -261,17 +336,22 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
         let .Some(tbl_blk) = inode_table_block(s, vol_offset, g, cfg, mut bad) else {
             continue
         }
-        let tbl_off = vol_offset + tbl_blk * s.block_size
+        let .Some(tbl_rel) = bloodcovery.core.source.checked_mul(tbl_blk, s.block_size) else { continue }
+        let .Some(tbl_off) = bloodcovery.core.source.checked_add(vol_offset, tbl_rel) else { continue }
+        if disk_sz > 0 && tbl_off >= disk_sz {
+            continue
+        }
         let max_ino = std.num.min(s.inodes_per_group, 65536)
         for i in 0..max_ino {
             if (i % 64) == 0 && bloodcovery.core.source.is_job_cancelled(ctrl) {
                 break
             }
             let ino_num = g * s.inodes_per_group + i + 1
-            if ino_num > s.inodes_count {
+            if ino_num > s.inodes_count || ino_num > max_ino_by_disk {
                 break
             }
-            let ino_off = tbl_off + i * s.inode_size
+            let .Some(ino_rel) = bloodcovery.core.source.checked_mul(i, s.inode_size) else { break }
+            let .Some(ino_off) = bloodcovery.core.source.checked_add(tbl_off, ino_rel) else { break }
             let ino_bytes = bloodcovery.core.fs.read_bytes(ino_off, s.inode_size, cfg, mut bad)
             if ino_bytes.len() < 128 {
                 continue
@@ -289,9 +369,20 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 if runs.is_empty() {
                     continue
                 }
-                let data = bloodcovery.core.fs.read_offset_len_list(runs, file_size, cfg, mut bad)
+                let touched_bad = false
+                for r in runs {
+                    if !r.sparse && bad.overlaps(r.off, r.len) {
+                        touched_bad = true
+                    }
+                }
+                let data = bloodcovery.core.fs.read_runs(runs, file_size, cfg, mut bad)
                 if data.is_empty() {
                     continue
+                }
+                for r in runs {
+                    if !r.sparse && bad.overlaps(r.off, r.len) {
+                        touched_bad = true
+                    }
                 }
                 let hash = std.enc.hex_32(std.crypto.sha256(data))
                 let raw_name = match deleted_names.get_view(ino_num) {
@@ -303,7 +394,15 @@ pub fn recover_with_progress(vol_offset: u64, out_dir: str, opts: bloodcovery.co
                 }
                 let safe_name = bloodcovery.core.fs.sanitize_segment(raw_name)
                 let (saved_path, status) = bloodcovery.core.fs.save_recovered(out_dir, safe_name, data, opts.dry_run)?
-                let conf = if deleted_names.contains(ino_num) { "high" } else { "medium" }
+                let conf = if touched_bad {
+                    "partial_bad_sectors"
+                } else if data.len() < file_size {
+                    "truncated"
+                } else if deleted_names.contains(ino_num) {
+                    "high"
+                } else {
+                    "medium"
+                }
                 entries.push(bloodcovery.core.fs.RecoveredEntry {
                     name: safe_name,
                     path: saved_path,

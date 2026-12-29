@@ -36,3 +36,23 @@ test "encode_json and encode_dfxml produce valid structured output with XML esca
     assert x.contains("<hashdigest type=\"sha256\">abcd</hashdigest>")
     assert x.contains("<range offset=\"512\" len=\"512\"/>")
 }
+
+test "dfxml emits cancelled and dry_run flags and write_reports rejects invalid format" {
+    let rep = Report {
+        tool: "bloodcovery",
+        version: "0.2.0",
+        source: "disk.img",
+        bytes_scanned: 1024,
+        cancelled: true,
+        dry_run: true,
+        bad_sectors: [],
+        entries: [],
+    }
+    let x = encode_dfxml(rep)
+    assert x.contains("<bloodcovery:cancelled>true</bloodcovery:cancelled>")
+    assert x.contains("<bloodcovery:dry_run>true</bloodcovery:dry_run>")
+    provide { std.sys.MemFs } {
+        let r = try write_reports("rep_out", rep, "xml")
+        assert r.is_err()
+    }
+}

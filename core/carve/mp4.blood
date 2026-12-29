@@ -57,22 +57,21 @@ pub fn matches(d: [u8], at: u64) -> bool {
     size >= 16 && size <= 1024 && eq4(d, at + 4, 0x66u8, 0x74u8, 0x79u8, 0x70u8) && is_known_brand(d, at + 8)
 }
 
-/// Length and sub-format of the ISOBMFF file starting at `d[0]`.
-pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+priv fn measure_inner(d: [u8], at_eof: bool) -> bloodcovery.core.carve.Measure {
     if !matches(d, 0) {
         return .Invalid
     }
     let max_sz = bloodcovery.core.carve.Kind.Mp4.max_size()
     let sub = brand_subkind(d)
-    loop (i: u64 = 0, seen_moov: bool = false, seen_mdat: bool = false) {
+    loop (i: u64 = 0, seen_moov: bool = false, seen_mdat: bool = false, seen_meta: bool = false) {
         if i >= d.len() || d.len() - i < 8 {
-            if seen_moov || seen_mdat {
+            if at_eof && (seen_moov || seen_mdat || seen_meta) {
                 break .Complete { len: i, sub }
             }
             break .NeedMore
         }
         if !is_top_box(d, i + 4) {
-            if seen_moov || seen_mdat {
+            if seen_moov || seen_mdat || seen_meta {
                 break .Complete { len: i, sub }
             }
             break .Invalid
@@ -101,6 +100,17 @@ pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
         }
         let next_moov = seen_moov || eq4(d, i + 4, 0x6Du8, 0x6Fu8, 0x6Fu8, 0x76u8)
         let next_mdat = seen_mdat || eq4(d, i + 4, 0x6Du8, 0x64u8, 0x61u8, 0x74u8)
-        continue(i + box_size, next_moov, next_mdat)
+        let next_meta = seen_meta || eq4(d, i + 4, 0x6Du8, 0x65u8, 0x74u8, 0x61u8)
+        continue(i + box_size, next_moov, next_mdat, next_meta)
     }
+}
+
+/// Length and sub-format of the ISOBMFF file starting at `d[0]`.
+pub fn measure(d: [u8]) -> bloodcovery.core.carve.Measure {
+    measure_inner(d, false)
+}
+
+/// Finalizes an ISOBMFF probe at true image EOF without truncating mid-window.
+pub fn finalize_eof(d: [u8]) -> bloodcovery.core.carve.Measure {
+    measure_inner(d, true)
 }

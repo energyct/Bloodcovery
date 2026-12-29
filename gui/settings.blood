@@ -29,10 +29,26 @@ pub fn load_saved_language() -> Option<Lang> needs { std.sys.Env, std.sys.Fs } {
         }
     }
     let .Some(path) = settings_file_path() else { return .None }
+    let size_res: Option<u64> = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.size(fd)?
+    }
+    if size_res is .Some(sz) {
+        if sz > 4096 {
+            return .None
+        }
+    }
     let raw: Option<str> = try std.sys.Fs.read_text(path)
     match raw {
         .Some(text) => {
-            match try std.json.decode<AppSettings>(text) {
+            // Strip optional UTF-8 BOM (EF BB BF) from manually edited settings.json.
+            let clean = if text.len() >= 3 && text.byte(0) == 0xEFu8 && text.byte(1) == 0xBBu8 && text.byte(2) == 0xBFu8 {
+                text[3..text.len()].clone()
+            } else {
+                text
+            }
+            match try std.json.decode<AppSettings>(clean) {
                 .Ok(cfg) => parse_lang_code(cfg.language),
                 .Err(_) => .None,
             }

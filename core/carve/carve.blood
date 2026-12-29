@@ -146,18 +146,27 @@ pub fn Kind.measure(k: Kind, d: [u8]) -> Measure {
     }
 }
 
+/// Resolves a `.NeedMore` probe when true EOF is reached (used by formats without mandatory end markers).
+pub fn Kind.finalize_eof(k: Kind, d: [u8]) -> Measure {
+    match k {
+        .Mp4 => bloodcovery.core.mp4.finalize_eof(d),
+        .Mp3 => bloodcovery.core.mp3.finalize_eof(d),
+        _ => .Invalid,
+    }
+}
+
 priv fn ascii_lower(s: str) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.with_capacity(s.len())
     let bs: [u8] = s
     for i in 0..bs.len() {
         let b = bs[i]
         if b >= 0x41u8 && b <= 0x5Au8 {
             out.push_byte(b + 32u8)
-        } else if b < 0x80u8 {
+        } else {
             out.push_byte(b)
         }
     }
-    out
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn parse_one_kind(tok: str) -> Kind fails { InvalidKind } {

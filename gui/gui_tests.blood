@@ -328,3 +328,115 @@ test "click-path: inspect, full recovery, filtering, reveal, clone, and use-clon
         assert s.tab is .Recover
     }
 }
+
+test "gui guards SourceChanged while busy, preserves UTF-8 search, tracks dry_run/dfxml, and cancels language picker" {
+    let s = initial_state()
+    s.source_field.set(r"C:\src\disk.img")
+    s.inspected_once = true
+    s.job_kind = .Recovering
+    apply_pure(mut s, .SourceChanged(ui.FieldChange {
+        operation: .Type,
+        selection: s.source_field.selection,
+        text: "X",
+    }))
+    assert s.source_field.value == r"C:\src\disk.img"
+    assert s.inspected_once
+
+    // UTF-8 Cyrillic and accented search filtering (ASCII case-folding keeps bytes >= 0x80).
+    s.job_kind = .None
+    s.results = [
+        bloodcovery.core.report.ReportEntry {
+            method: "ntfs",
+            name: "фото.jpg",
+            path: "Фото/фото.jpg",
+            kind: "ntfs",
+            offset: 0,
+            len: 10,
+            sha256: "aaaa",
+            confidence: "high",
+            status: "recovered",
+            mtime_unix: 0,
+        },
+        bloodcovery.core.report.ReportEntry {
+            method: "ext4",
+            name: "données.txt",
+            path: "Docs/données.txt",
+            kind: "ext4",
+            offset: 512,
+            len: 10,
+            sha256: "bbbb",
+            confidence: "partial_overwrite",
+            status: "dry_run",
+            mtime_unix: 0,
+        },
+    ]
+    s.search_field.set("фото")
+    assert filtered_indices(s).len() == 1
+    s.search_field.set("DONNÉES")
+    assert filtered_indices(s).len() == 0
+    s.search_field.set("données")
+    assert filtered_indices(s).len() == 1
+
+    // Dry-run sets warn banner and decouples last_export_dfxml from subsequent UI toggle.
+    s.job_gen = 5
+    s.export_dfxml = false
+    let _ = apply_worker_done(mut s, WorkerDone.Recovered {
+        gen: 5,
+        entries: [],
+        bad: [],
+        bytes_scanned: 4096,
+        out_dir: "dry_out",
+        dry_run: true,
+        export_dfxml: false,
+        cancelled: false,
+        err: "",
+    })
+    assert s.last_run_dry
+    assert !s.last_export_dfxml
+    assert s.banner_tone == "warn"
+    apply_pure(mut s, .ToggleDfxml)
+    assert s.export_dfxml
+    assert !s.last_export_dfxml
+
+    // Language picker cancel restores previous language.
+    s.lang = .En
+    apply_pure(mut s, .OpenLanguagePicker)
+    assert s.show_lang_setup
+    apply_pure(mut s, .SelectLanguage(.De))
+    assert s.lang is .De
+    apply_pure(mut s, .CancelLanguagePicker)
+    assert !s.show_lang_setup
+    assert s.lang is .En
+}
+
+test "all 8 languages pass layout and WCAG contrast with warn/danger banners, dry-run, and semantic badges" {
+    for lang in all_langs() {
+        let s = populated_state_in(lang, .Results)
+        s.last_run_dry = true
+        s.results.push(bloodcovery.core.report.ReportEntry {
+            method: "ntfs",
+            name: "partial.bin",
+            path: "Docs/partial.bin",
+            kind: "ntfs",
+            offset: 20480,
+            len: 512,
+            sha256: "00112233445566778899aabbccddeeff",
+            confidence: "partial_overwrite",
+            status: "dry_run",
+            mtime_unix: 0,
+        })
+        s.job_kind = .Recovering
+        s.progress_phase = "Carving signatures"
+        s.progress_done = 5120
+        s.progress_total = 10240
+        set_banner(mut s, "warn", msg_recover_dry_ok(lang, 3, "32.0 KiB"))
+        let (lw, cw) = check_tab_lints(s, 940.0, 620.0)
+        assert lw == 0
+        assert cw == 0
+
+        set_banner(mut s, "danger", msg_worker_disconnected(lang))
+        let (ld, cd) = check_tab_lints(s, 940.0, 620.0)
+        assert ld == 0
+        assert cd == 0
+    }
+}

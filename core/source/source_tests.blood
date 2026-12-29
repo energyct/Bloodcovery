@@ -155,12 +155,50 @@ test "read_resilient records multiple disjoint bad sectors" {
 test "check_safe_output blocks identical, nested, and same-drive paths" {
     let eq_err = try check_safe_output("/tmp/disk.img", "/tmp/disk.img")
     assert eq_err.is_err()
+    let rel_err = try check_safe_output("./disk.img", "disk.img")
+    assert rel_err.is_err()
+    let dotdot_err = try check_safe_output("/tmp/a/../disk.img", "/tmp/disk.img")
+    assert dotdot_err.is_err()
     let win_err = try check_safe_output(r"\\.\E:", r"E:\recovered")
     assert win_err.is_err()
+    let ext_err = try check_safe_output(r"\\.\E:", r"\\?\E:\out")
+    assert ext_err.is_err()
+    let phys_err = try check_safe_output(r"\\.\PhysicalDrive0", r"\\?\PhysicalDrive0")
+    assert phys_err.is_err()
+    let phys_ok = try check_safe_output(r"\\.\PhysicalDrive0", r"\\?\PhysicalDrive1")
+    assert phys_ok.is_ok()
+    let sda_err = try check_safe_output("/dev/sda", "/dev/sda1")
+    assert sda_err.is_err()
+    let nvme_err = try check_safe_output("/dev/nvme0n1", "/dev/nvme0n1p1")
+    assert nvme_err.is_err()
+    let nvme_ok = try check_safe_output("/dev/nvme0n1", "/dev/nvme1n1p1")
+    assert nvme_ok.is_ok()
+    let utf8_nested = try check_safe_output("/mnt/données", "/mnt/données/out")
+    assert utf8_nested.is_err()
+    let utf8_ok = try check_safe_output("/mnt/données/disk.img", "/mnt/récup")
+    assert utf8_ok.is_ok()
     let ok_res = try check_safe_output(r"\\.\E:", r"F:\recovered")
     assert ok_res.is_ok()
     let ok_img = try check_safe_output("/mnt/src/disk.img", "/mnt/out")
     assert ok_img.is_ok()
+}
+
+test "BadMap.overlaps and BadMap.merge_from handle intersections and coalescing" {
+    let a = BadMap.new()
+    a.record(1024, 512)
+    assert a.overlaps(1024, 1)
+    assert a.overlaps(1535, 10)
+    assert !a.overlaps(1536, 512)
+    assert !a.overlaps(512, 512)
+    assert !a.overlaps(1024, 0)
+    let b = BadMap.new()
+    b.record(1536, 512)
+    b.record(4096, 1024)
+    a.merge_from(b.ranges)
+    assert a.ranges.len() == 2
+    assert a.ranges[0] == BadRange { offset: 1024, len: 1024 }
+    assert a.ranges[1] == BadRange { offset: 4096, len: 1024 }
+    assert a.total_bad_bytes == 2048
 }
 
 test "JobControl tracks progress and preserves cancel flag" {

@@ -245,8 +245,15 @@ pub fn translate_phase(l: Lang, raw: str) -> str {
         return match l {
             .Es => "Recuperando sectores (pasada 2)", .Fr => "Secteurs endommagés (passe 2)",
             .De => "Sektoren retten (Durchlauf 2)", .It => "Recupero settori (passata 2)",
-            .Pt => "Recuperando setores (passo 2)", .Ru => "Восстановление секторов (2)",
+            .Pt => "Recuperando setores (passo 2)", .Ru => "Восстановление секторов (проход 2)",
             .Tr => "Sektör kurtarma (2. geçiş)", _ => raw.clone(),
+        }
+    }
+    if raw == "Cancelled" {
+        return match l {
+            .Es => "Cancelado", .Fr => "Annulé", .De => "Abgebrochen",
+            .It => "Annullato", .Pt => "Cancelado", .Ru => "Отменено",
+            .Tr => "İptal edildi", _ => raw.clone(),
         }
     }
     if raw == "Completed" {
@@ -319,7 +326,7 @@ pub fn msg_inspect_ok(l: Lang, size_txt: str, count: u64) -> str {
         .En => "Inspection complete ($size_txt): $count volume(s) detected.",
         .Es => "Inspección completa ($size_txt): $count volumen(es) detectado(s).",
         .Fr => "Analyse terminée ($size_txt) : $count volume(s) détecté(s).",
-        .De => "Prüfung abgeschlossen ($size_txt): $count Volume(s) erkannt.",
+        .De => "Prüfung abgeschlossen ($size_txt): Erkannte Volumes: $count.",
         .It => "Ispezione completata ($size_txt): $count volume/i rilevato/i.",
         .Pt => "Inspeção concluída ($size_txt): $count volume(s) detectado(s).",
         .Ru => "Проверка завершена ($size_txt): найдено томов — $count.",
@@ -361,7 +368,7 @@ pub fn msg_recover_ok(l: Lang, count: u64, scanned_txt: str) -> str {
         .De => "Wiederherstellung fertig: $count Datei(en) aus $scanned_txt.",
         .It => "Recupero completato: $count file elaborati su $scanned_txt.",
         .Pt => "Recuperação concluída: $count arquivo(s) em $scanned_txt.",
-        .Ru => "Восстановление завершено: $count файл(ов) из $scanned_txt.",
+        .Ru => "Восстановление завершено: обработано файлов: $count ($scanned_txt).",
         .Tr => "Kurtarma tamamlandı: $scanned_txt içinden $count dosya işlendi.",
     }
 }
@@ -371,7 +378,7 @@ pub fn msg_recover_cancelled(l: Lang, count: u64) -> str {
         .En => "Operation cancelled. Showing $count file(s) found before stopping.",
         .Es => "Operación cancelada. Mostrando $count archivo(s) hallados.",
         .Fr => "Opération annulée. $count fichier(s) trouvés avant l'arrêt.",
-        .De => "Vorgang abgebrochen. $count Datei(en) vor Stopp gefunden.",
+        .De => "Vorgang abgebrochen. $count Datei(en) vor dem Abbruch gefunden.",
         .It => "Operazione annullata. Mostrati $count file trovati prima dell'interruzione.",
         .Pt => "Operação cancelada. Exibindo $count arquivo(s) encontrados.",
         .Ru => "Операция отменена. Найдено файлов до остановки: $count.",
@@ -396,9 +403,9 @@ pub fn msg_image_ok(l: Lang, total_txt: str, dest: str) -> str {
     match l {
         .En => "Clone complete with zero errors ($total_txt). Saved to '$dest'.",
         .Es => "Clonación sin errores ($total_txt). Guardada en '$dest'.",
-        .Fr => "Clonage réussi ($total_txt). Enregistré dans '$dest'.",
-        .De => "Klonen fehlerfrei fertig ($total_txt). Gespeichert in '$dest'.",
-        .It => "Clonazione completata ($total_txt). Immagine pronta in '$dest'.",
+        .Fr => "Clonage réussi sans erreur ($total_txt). Enregistré dans '$dest'.",
+        .De => "Klonen fehlerfrei abgeschlossen ($total_txt). Gespeichert in '$dest'.",
+        .It => "Clonazione completata senza errori ($total_txt). Immagine pronta in '$dest'.",
         .Pt => "Clonagem sem erros ($total_txt). Salva em '$dest'.",
         .Ru => "Клонирование завершено без ошибок ($total_txt): '$dest'.",
         .Tr => "Klonlama hatasız tamamlandı ($total_txt): '$dest'.",
@@ -410,10 +417,10 @@ pub fn msg_image_warn(l: Lang, bad_txt: str, dest: str) -> str {
         .En => "Clone complete with $bad_txt unreadable. Saved to '$dest'.",
         .Es => "Clonación completa con $bad_txt ilegibles. En '$dest'.",
         .Fr => "Clonage terminé avec $bad_txt illisibles. Dans '$dest'.",
-        .De => "Klonen fertig mit $bad_txt fehlerhaft. In '$dest'.",
-        .It => "Clonazione completata con $bad_txt danneggiati. In '$dest'.",
+        .De => "Klonen abgeschlossen ($bad_txt nicht lesbar). In '$dest'.",
+        .It => "Clonazione completata con $bad_txt illeggibili. In '$dest'.",
         .Pt => "Clonagem concluída com $bad_txt ilegíveis. Em '$dest'.",
-        .Ru => "Клонирование завершено ($bad_txt нечитаемо): '$dest'.",
+        .Ru => "Клонирование завершено (не прочитано: $bad_txt): '$dest'.",
         .Tr => "Klonlama tamamlandı ($bad_txt okunamadı): '$dest'.",
     }
 }
@@ -453,7 +460,7 @@ pub fn msg_partition_selected(l: Lang, idx: i64) -> str {
         .It => "Partizione selezionata: #$idx (modifica in Origine).",
         .Pt => "Partição selecionada: #$idx (alterar em Origem).",
         .Ru => "Выбранный раздел: #$idx (изменить в Источнике).",
-        .Tr => "Seçili bölüm: #$idx (Kaynak sekmesinde değiştir).",
+        .Tr => "Seçili bölüm: #$idx (Kaynak sekmesinde değiştirin).",
     }
 }
 
@@ -526,8 +533,8 @@ pub fn msg_cancel_requested(l: Lang) -> str {
         .En => "Cancellation requested, stopping operation...",
         .Es => "Cancelación solicitada, deteniendo operación...",
         .Fr => "Annulation demandée, arrêt en cours...",
-        .De => "Abbruch angefordert, Vorgang stoppt...",
-        .It => "Annullamento richiesto, chiusura operazione...",
+        .De => "Abbruch angefordert, Vorgang wird gestoppt...",
+        .It => "Annullamento richiesto, arresto dell'operazione...",
         .Pt => "Cancelamento solicitado, encerrando operação...",
         .Ru => "Запрошена отмена, остановка операции...",
         .Tr => "İptal istendi, işlem durduruluyor...",
@@ -584,4 +591,128 @@ pub fn msg_io_err(l: Lang, kind: str, path: str) -> str {
         .Ru => "$kind: '$path'",
         .Tr => "$kind: '$path'",
     }
+}
+
+pub fn msg_recover_dry_ok(l: Lang, count: u64, scanned_txt: str) -> str {
+    match l {
+        .En => "Simulation complete (dry-run): $count file(s) detected across $scanned_txt. No recovered files written.",
+        .Es => "Simulación completa (dry-run): $count archivo(s) en $scanned_txt. Sin archivos escritos.",
+        .Fr => "Simulation terminée (dry-run) : $count fichier(s) sur $scanned_txt. Aucun fichier écrit.",
+        .De => "Simulation abgeschlossen (dry-run): $count Datei(en) in $scanned_txt. Nichts geschrieben.",
+        .It => "Simulazione completata (dry-run): $count file rilevati su $scanned_txt. Nessun file scritto.",
+        .Pt => "Simulação concluída (dry-run): $count arquivo(s) em $scanned_txt. Nenhum arquivo gravado.",
+        .Ru => "Симуляция завершена (dry-run): найдено $count ($scanned_txt). Файлы не записаны.",
+        .Tr => "Simülasyon tamamlandı (dry-run): $scanned_txt içinde $count dosya bulundu. Dosya yazılmadı.",
+    }
+}
+
+pub fn msg_recover_warn(l: Lang, count: u64, scanned_txt: str, bad_txt: str) -> str {
+    match l {
+        .En => "Recovery complete with warnings: $count file(s) across $scanned_txt ($bad_txt unreadable).",
+        .Es => "Recuperación con avisos: $count archivo(s) en $scanned_txt ($bad_txt ilegibles).",
+        .Fr => "Récupération avec alertes : $count fichier(s) sur $scanned_txt ($bad_txt illisibles).",
+        .De => "Wiederherstellung mit Warnung: $count Datei(en) in $scanned_txt ($bad_txt nicht lesbar).",
+        .It => "Recupero completato con avvisi: $count file su $scanned_txt ($bad_txt illeggibili).",
+        .Pt => "Recuperação com avisos: $count arquivo(s) em $scanned_txt ($bad_txt ilegíveis).",
+        .Ru => "Завершено с предупреждениями: файлов $count из $scanned_txt (не прочитано: $bad_txt).",
+        .Tr => "Kurtarma uyarılarla tamamlandı: $scanned_txt içinden $count dosya ($bad_txt okunamadı).",
+    }
+}
+
+pub fn msg_dry_results_note(l: Lang) -> str {
+    match l {
+        .En => "Simulation mode (dry-run): these entries were detected and hashed only; no recovered files were written to disk.",
+        .Es => "Modo simulación (dry-run): archivos solo detectados, no escritos en disco.",
+        .Fr => "Mode simulation (dry-run) : entrées détectées uniquement, aucun fichier écrit.",
+        .De => "Simulationsmodus (dry-run): Dateien wurden nur erkannt, nicht gespeichert.",
+        .It => "Modalità simulazione (dry-run): file solo rilevati e verificati, non scritti su disco.",
+        .Pt => "Modo simulação (dry-run): arquivos apenas detectados, não gravados em disco.",
+        .Ru => "Режим симуляции (dry-run): файлы только найдены, на диск не записаны.",
+        .Tr => "Simülasyon modu (dry-run): dosyalar yalnızca algılandı, diske yazılmadı.",
+    }
+}
+
+pub fn msg_settings_save_err(l: Lang) -> str {
+    match l {
+        .En => "Could not save language preference to settings.json.",
+        .Es => "No se pudo guardar el idioma en settings.json.",
+        .Fr => "Impossible d'enregistrer la langue dans settings.json.",
+        .De => "Spracheinstellung konnte nicht in settings.json gespeichert werden.",
+        .It => "Impossibile salvare la lingua in settings.json.",
+        .Pt => "Não foi possível salvar o idioma em settings.json.",
+        .Ru => "Не удалось сохранить язык в settings.json.",
+        .Tr => "Dil tercihi settings.json dosyasına kaydedilemedi.",
+    }
+}
+
+pub fn msg_worker_disconnected(l: Lang) -> str {
+    match l {
+        .En => "Background operation ended unexpectedly. Please retry.",
+        .Es => "La operación terminó inesperadamente. Vuelve a intentarlo.",
+        .Fr => "L'opération s'est arrêtée de manière inattendue. Réessayez.",
+        .De => "Hintergrundvorgang unerwartet beendet. Bitte erneut versuchen.",
+        .It => "L'operazione in background si è interrotta in modo imprevisto.",
+        .Pt => "A operação em segundo plano parou inesperadamente.",
+        .Ru => "Фоновая операция неожиданно прервалась. Повторите попытку.",
+        .Tr => "Arka plan işlemi beklenmedik şekilde sonlandı.",
+    }
+}
+
+pub fn msg_inspect_bad(l: Lang, size_txt: str, count: u64, bad_txt: str) -> str {
+    match l {
+        .En => "Inspection complete ($size_txt): $count volume(s), $bad_txt unreadable.",
+        .Es => "Inspección completa ($size_txt): $count volumen(es), $bad_txt ilegibles.",
+        .Fr => "Analyse terminée ($size_txt) : $count volume(s), $bad_txt illisibles.",
+        .De => "Prüfung abgeschlossen ($size_txt): $count Volume(s), $bad_txt nicht lesbar.",
+        .It => "Ispezione completata ($size_txt): $count volume/i, $bad_txt illeggibili.",
+        .Pt => "Inspeção concluída ($size_txt): $count volume(s), $bad_txt ilegíveis.",
+        .Ru => "Проверка завершена ($size_txt): томов $count, не прочитано: $bad_txt.",
+        .Tr => "İnceleme tamamlandı ($size_txt): $count bölüm, $bad_txt okunamadı.",
+    }
+}
+
+pub fn translate_confidence(l: Lang, raw: str) -> str {
+    if raw == "high" {
+        return match l {
+            .Es => "alta", .Fr => "élevée", .De => "hoch",
+            .It => "alta", .Pt => "alta", .Ru => "высокая", .Tr => "yüksek", _ => "high",
+        }
+    }
+    if raw == "medium" {
+        return match l {
+            .Es => "media", .Fr => "moyenne", .De => "mittel",
+            .It => "media", .Pt => "média", .Ru => "средняя", .Tr => "orta", _ => "medium",
+        }
+    }
+    if raw == "low" {
+        return match l {
+            .Es => "baja", .Fr => "faible", .De => "niedrig",
+            .It => "bassa", .Pt => "baixa", .Ru => "низкая", .Tr => "düşük", _ => "low",
+        }
+    }
+    if raw == "partial_overwrite" {
+        return match l {
+            .Es => "sobrescrito", .Fr => "écrasé part.", .De => "überschrieben",
+            .It => "sovrascritto", .Pt => "sobrescrito", .Ru => "перезаписан", .Tr => "üzerine yaz.", _ => "overwritten",
+        }
+    }
+    if raw == "partial_bad_sectors" {
+        return match l {
+            .Es => "dañado", .Fr => "illisible part.", .De => "Sektorfehler",
+            .It => "settori bad", .Pt => "setor ruim", .Ru => "битый сектор", .Tr => "bozuk sektör", _ => "bad sectors",
+        }
+    }
+    if raw == "truncated" {
+        return match l {
+            .Es => "truncado", .Fr => "tronqué", .De => "abgeschn.",
+            .It => "troncato", .Pt => "truncado", .Ru => "обрезан", .Tr => "kesilmiş", _ => "truncated",
+        }
+    }
+    if raw == "raw_encoded" {
+        return match l {
+            .Es => "comprimido", .Fr => "brut/comp.", .De => "komprimiert",
+            .It => "compresso", .Pt => "compactado", .Ru => "сжатый", .Tr => "sıkıştırılmış", _ => "encoded",
+        }
+    }
+    raw.clone()
 }

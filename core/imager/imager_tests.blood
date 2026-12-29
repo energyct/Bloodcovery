@@ -71,3 +71,61 @@ test "clone_from_disk rescues healthy sectors around a bad sector in pass 2" {
         }
     }
 }
+
+struct CancelAtPass2 {
+    data: Vec<u8>,
+    ctrl: bloodcovery.core.source.JobControl,
+}
+
+layer bloodcovery.core.source.RawDisk.CancelOnRead(s: view CancelAtPass2): bloodcovery.core.source.RawDisk {
+    fn size() -> u64 {
+        s.data.len()
+    }
+
+    fn read_at(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let sz = s.data.len()
+        if at >= sz {
+            return 0
+        }
+        let want = std.num.min(len, sz - at)
+        if at < 4096 {
+            fail std.sys.IoError { kind: .Other { code: 5i32 }, path: "bad" }
+        }
+        // Trigger cancellation on the healthy tail block so Pass 2 skips unretried chunks.
+        s.ctrl.cancel()
+        into.push_bytes(s.data.view_of()[at..at + want])
+        want
+    }
+}
+
+test "clone_from_disk_with_progress preserves unretried failed chunks and writes map on cancel" {
+    provide { std.sys.MemFs } {
+        let data = sample_disk(6144)
+        let ctrl = bloodcovery.core.source.JobControl.new()
+        let disk_ctrl = ctrl.share()
+        let disk = CancelAtPass2 { data: move data, ctrl: move disk_ctrl }
+        let res = provide { bloodcovery.core.source.RawDisk.CancelOnRead(disk) } {
+            try clone_from_disk_with_progress(
+                "src.img",
+                "cancel.img",
+                .Some("cancel.map.json"),
+                ImageOptions { block_size: 2048, sector: 512, retries: 1 },
+                .Some(ctrl),
+            )
+        }
+        let CancelAtPass2 { data: _, ctrl: dc } = move disk
+        bloodcovery.core.source.JobControl.release(move dc)
+        bloodcovery.core.source.JobControl.release(move ctrl)
+        let rep = res?
+        assert rep.cancelled
+        assert rep.total_bytes == 6144
+        assert rep.bad_bytes == 4096
+        assert rep.recovered_bytes == 2048
+        assert rep.bad_ranges.len() == 1
+        assert rep.bad_ranges[0] == bloodcovery.core.source.BadRange { offset: 0, len: 4096 }
+        assert std.sys.Fs.exists("cancel.map.json")?
+        let map_bytes = std.sys.Fs.read("cancel.map.json")?
+        let map_txt = std.text.from_utf8_lossy(map_bytes)
+        assert map_txt.contains("\"cancelled\": true")
+    }
+}

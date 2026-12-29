@@ -94,3 +94,14 @@ test "scanner halts cleanly when JobControl is cancelled" {
         assert res.bytes_scanned == 0
     }
 }
+
+test "scanner defaults zero chunk and window safely" {
+    provide { std.sys.MemFs } {
+        let png = tiny_png()
+        std.sys.Fs.write("zero_opts.img", image_with(16, 2, png))?
+        let res = run("zero_opts.img", "out_zero", Options { chunk: 0, window: 0 }, [.Png])?
+        assert res.files.len() == 1
+        assert res.files[0].offset == 1024
+        assert res.files[0].len == png.len()
+    }
+}

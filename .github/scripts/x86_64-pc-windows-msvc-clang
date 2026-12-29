@@ -4,20 +4,33 @@ set -euo pipefail
 CLANG_BIN="${BLOOD_REAL_CLANG:-/usr/bin/clang}"
 XWIN_DIR="${XWIN_SDK_DIR:-/tmp/xwin/sdk}"
 
+if [[ "$XWIN_DIR" == *,* ]] || [[ "$XWIN_DIR" == *$'\n'* ]]; then
+  echo "ERROR: XWIN_SDK_DIR must not contain commas or newlines" >&2
+  exit 1
+fi
+
+if [ "$#" -eq 1 ] && { [ "$1" = "-v" ] || [ "$1" = "--version" ]; }; then
+  exec "$CLANG_BIN" "$@"
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--version" ]; then
+    exec "$CLANG_BIN" "$@"
+  fi
+done
+
+if [ ! -d "$XWIN_DIR" ]; then
+  echo "ERROR: XWIN_SDK_DIR does not exist: $XWIN_DIR" >&2
+  exit 1
+fi
+
 has_c=0
 has_no_link=0
-has_version=0
 for arg in "$@"; do
   case "$arg" in
     -c|-E|-S|-M|-MM|-fsyntax-only) has_no_link=1 ;;
-    -v|--version) has_version=1 ;;
     *.c|*.m|*.cc|*.cpp) has_c=1 ;;
   esac
 done
-
-if [ "$has_version" -eq 1 ]; then
-  exec "$CLANG_BIN" "$@"
-fi
 
 extra=()
 if [ "$has_no_link" -eq 1 ] && [ "$has_c" -eq 1 ]; then
