@@ -1,0 +1,77 @@
+name: Installer Check
+
+# Compiles installer/Bloodcovery.iss with ISCC whenever the installer,
+# its inputs, or the release workflow change, so Pascal Script errors
+# surface on push instead of only in the release run.
+# The packaged exe is a stub: ISCC packages it without executing or
+# validating it, and nothing is uploaded or published.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "installer/**"
+      - "assets/bloodcovery.ico"
+      - "LICENSE"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/installer-check.yml"
+  pull_request:
+    paths:
+      - "installer/**"
+      - "assets/bloodcovery.ico"
+      - "LICENSE"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/installer-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-installer:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Create stub Windows GUI executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $stub = New-Object byte[] 64
+          $stub[0] = 0x4D
+          $stub[1] = 0x5A
+          [System.IO.File]::WriteAllBytes("dist\Bloodcovery-windows-x64.exe", $stub)
+
+      - name: Compile installer script (Inno Setup dry run)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $iscc = $null
+          if (Test-Path $candidate) {
+            $iscc = $candidate
+          } else {
+            $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install innosetup failed with exit code $LASTEXITCODE"
+            }
+            $iscc = $candidate
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          & $iscc installer\Bloodcovery.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+          $setup = "dist\Bloodcovery-Setup-x64.exe"
+          if (-not (Test-Path $setup)) { throw "Missing $setup" }
+          Write-Host "Compiled installer script OK ($((Get-Item $setup).Length) bytes, stub payload, not published)"
